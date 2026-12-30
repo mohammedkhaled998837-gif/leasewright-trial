@@ -1,0 +1,42 @@
+.env
+.env.*
+!.env.example
+*.log
+# A database is state, not source: the tool creates it where it is asked to.
+*.db
+*.db-wal
+*.db-shm
+*-wal
+*-shm
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+dist/
+build/
+*.egg-info/
+.venv/
+node_modules/
+.DS_Store
+*.swp
+*.swo
+*~
+STATE.md
+TODO.md
+PLAN.md
+NOTES.md
+SCRATCH.md
+
+# local databases and their journals
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# the scratch database a bad --db path created
+/1

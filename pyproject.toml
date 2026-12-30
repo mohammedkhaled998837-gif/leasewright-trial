@@ -1,0 +1,81 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "leasewright"
+version = "0.15.92"
+description = "Lease administration and rent-roll engine for small property managers"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Trial Author" }]
+dependencies = [
+    "click>=8.1,<9",
+    "sentry-sdk>=3.1.0,<4",
+    "structlog>=24.1,<27",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2,<10",
+    "pytest-cov>=5.0,<8",
+    "hypothesis>=6.100,<7",
+    "ruff>=0.6,<1",
+    "mypy>=1.10,<3",
+]
+
+[project.scripts]
+leasewright = "leasewright.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/leasewright"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "SIM", "RUF", "PL", "S"]
+# The security rules are ruff's own (the `S` set), run as a blocking CI step, so the
+# project needs no second scanner. S608 flags SQL text built at run time: it is
+# suppressed inline, per line, only where the interpolated part is a module constant, a
+# count of "?" placeholders, or a column checked against a fixed whitelist. A new
+# suppression has to carry the same kind of reason next to it.
+# N818 asks for an Error suffix. These names are read out in CLI messages and
+# JSON codes, so they stay nouns: NotFound, Conflict, RuleViolation.
+ignore = ["N818"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert literal expected values; naming every one as a constant would
+# hide the number the reader came for. The security rules are scanned on the code that
+# ships (`--select S src` in CI), and a test that asserts, or that runs the documented
+# command through subprocess, is doing its job rather than shipping a vulnerability.
+"tests/*" = ["PLR2004", "PLR0913", "PLR0917", "S101", "S603", "S607"]
+# A store's create() takes the entity's fields, and a command callback takes its
+# options. Splitting either into a bag of arguments would lose the names.
+"src/leasewright/store/*" = ["PLR0913", "PLR0917"]
+"src/leasewright/cli/*" = ["PLR0913", "PLR0917", "PLC0415"]
+"src/leasewright/service/*" = ["PLR0913", "PLR0917"]
+# Keyword-only signatures where the names carry the meaning: an audit entry has
+# six facts, an invoice draft has seven inputs, a schedule has seven.
+"src/leasewright/audit.py" = ["PLR0913"]
+"src/leasewright/domain/*" = ["PLR0913", "PLR0917"]
+# The release script runs the gates from a constant table, never from anything a user
+# types, so the subprocess rules do not apply to it.
+"scripts/*" = ["S603", "S607"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+files = ["src", "tests"]
+mypy_path = "src"
+plugins = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[dependency-groups]
+dev = []
