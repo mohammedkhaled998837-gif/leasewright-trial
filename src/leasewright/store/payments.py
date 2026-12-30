@@ -19,6 +19,7 @@ from leasewright.money import Cents
 from leasewright.store.base import require_row
 from leasewright.store.billing import InvoiceStore
 from leasewright.store.leases import LeaseStore
+from leasewright.store.periods import PeriodStore
 from leasewright.wiring import AuditedComponent
 
 
@@ -98,8 +99,46 @@ class PaymentStore(AuditedComponent):
         )
         return [PaymentApplication.from_row(row) for row in rows]
 
-    def unapply(self, application_id: int, *, actor: str, occurred_at: str, reason: str) -> Payment:
-        """Take one application back, because it was put against the wrong invoice.
+    def release_excess(
+        self, invoice_id: int, *, total_cents: int, reason: str, actor: str, occurred_at: str
+    ) -> None:
+        """Keep earlier applications against the bill and release only its overpayment."""
+        invoices = InvoiceStore(self._database, self._audit)
+        periods = PeriodStore(self._database, self._audit)
+        excess = invoices.applied(invoice_id) - total_cents
+        if excess <= 0:
+            return
+        rows = self._database.query(
+            "SELECT * FROM payment_applications WHERE invoice_id = ? "
+            "ORDER BY applied_on DESC, id DESC",
+            (invoice_id,),
+        )
+        for row in rows:
+            application = PaymentApplication.from_row(row)
+            periods.assert_open(application.applied_on, what=reason)
+            periods.assert_open(self.get(application.payment_id).received_on, what=reason)
+            amount = min(excess, application.amount_cents)
+            self.unapply(
+                application.id,
+                amount_cents=amount,
+                actor=actor,
+                occurred_at=occurred_at,
+                reason=reason,
+            )
+            excess -= amount
+            if not excess:
+                break
+
+    def unapply(
+        self,
+        application_id: int,
+        *,
+        actor: str,
+        occurred_at: str,
+        reason: str,
+        amount_cents: int | None = None,
+    ) -> Payment:
+        """Return all or part of an application to the payment balance.
 
         A reversal says the money never arrived; this says it arrived and was matched to the wrong
         bill. The application goes, the invoice it paid returns to the status its remaining payments
@@ -120,9 +159,18 @@ class PaymentStore(AuditedComponent):
                     f"payment {payment.id} is reversed; its applications are gone with it",
                     payment_id=payment.id,
                 )
-            self._database.execute(
-                "DELETE FROM payment_applications WHERE id = ?", (application_id,)
-            )
+            amount = application.amount_cents if amount_cents is None else amount_cents
+            if not 0 < amount <= application.amount_cents:
+                raise RuleViolation("the amount must be within the applied payment")
+            if amount == application.amount_cents:
+                self._database.execute(
+                    "DELETE FROM payment_applications WHERE id = ?", (application_id,)
+                )
+            else:
+                self._database.execute(
+                    "UPDATE payment_applications SET amount_cents = amount_cents - ? WHERE id = ?",
+                    (amount, application_id),
+                )
             paid = self._database.scalar(
                 "SELECT COALESCE(sum(amount_cents), 0) FROM payment_applications "
                 "WHERE invoice_id = ?",
@@ -149,7 +197,7 @@ class PaymentStore(AuditedComponent):
             )
             self._database.execute(
                 "UPDATE payments SET unapplied_cents = unapplied_cents + ? WHERE id = ?",
-                (application.amount_cents, application.payment_id),
+                (amount, application.payment_id),
             )
             self._audit.record(
                 actor=actor,
@@ -160,7 +208,7 @@ class PaymentStore(AuditedComponent):
                 details={
                     "application_id": application_id,
                     "invoice_id": application.invoice_id,
-                    "amount_cents": application.amount_cents,
+                    "amount_cents": amount,
                     "reason": cleaned,
                 },
             )

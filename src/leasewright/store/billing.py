@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import date
 
 from leasewright.domain.adjustments import Adjustment, check_adjustment
-from leasewright.domain.billing import InvoiceDraft
+from leasewright.domain.billing import RECURRING_SOURCE, RENT_SOURCE, InvoiceDraft
 from leasewright.domain.late_fees import LateFeePolicy, assess_late_fee
 from leasewright.domain.tax import CreditSplit, credit_split
 from leasewright.errors import Conflict, RuleViolation
@@ -31,6 +31,19 @@ def _late_fee_reason(today: date) -> str:
 
 
 class InvoiceStore(InvoiceRecords):
+    def billed_past_termination(self, lease_id: int, last: date) -> list[Invoice]:
+        """Only monthly lease bills, excluding voids and any already corrected."""
+        rows = self._database.query(
+            "SELECT i.* FROM invoices i WHERE i.lease_id = ? AND i.period_end > ? "
+            "AND i.status != ? "
+            "AND EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id "
+            "AND l.source IN (?, ?)) "
+            "AND NOT EXISTS (SELECT 1 FROM invoice_adjustments a WHERE a.invoice_id = i.id "
+            "AND a.source = 'termination') ORDER BY i.period_start",
+            (lease_id, last.isoformat(), InvoiceStatus.VOID.value, RENT_SOURCE, RECURRING_SOURCE),
+        )
+        return [Invoice.from_row(row) for row in rows]
+
     def existing_number(self, draft: InvoiceDraft) -> str | None:
         """A full month billed before termination also covers its shortened period."""
         row = self._database.query_one(
@@ -99,6 +112,7 @@ class InvoiceStore(InvoiceRecords):
                     "lease_id": draft.lease_id,
                     "total_cents": draft.total_cents,
                     "lines": len(draft.lines),
+                    "tax_rate_bp": draft.tax_rate_bp,
                 },
             )
             Counters(self._database, self._audit).bump(INVOICES_GENERATED, occurred_at=occurred_at)

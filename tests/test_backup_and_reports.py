@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
@@ -28,7 +29,8 @@ def test_backup_writes_a_private_file(database: Database, tmp_path: Path) -> Non
     target = tmp_path / "copy.db"
     written = backup(database, target)
     assert written == target
-    assert target.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":  # Windows has no owner-only mode bits
+        assert target.stat().st_mode & 0o777 == 0o600
     assert verify(target) == current_version(database)
 
 

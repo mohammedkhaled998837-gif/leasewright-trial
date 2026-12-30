@@ -334,7 +334,10 @@ class LeaseStore(AuditedComponent):
         actor: str,
         occurred_at: str,
     ) -> Lease:
-        """End a lease early: status, end date and reason land in one commit."""
+        """End the lease and correct any overbilled periods in one commit."""
+        # InvoiceService composes this store, so import it at the operation boundary.
+        from leasewright.service.invoicing import InvoiceService  # noqa: PLC0415
+
         with self._database.transaction():
             lease = self.get(lease_id)
             check_termination(lease, terminated_on)
@@ -348,6 +351,9 @@ class LeaseStore(AuditedComponent):
                     occurred_at,
                     lease_id,
                 ),
+            )
+            InvoiceService(self._database, self._audit).correct_termination(
+                lease, terminated_on, actor=actor, occurred_at=occurred_at
             )
             self._audit.record(
                 actor=actor,

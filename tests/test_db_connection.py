@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import stat
 from pathlib import Path
@@ -16,8 +17,8 @@ def test_open_creates_a_private_file(tmp_path: Path) -> None:
     path = tmp_path / "roll.db"
     database = Database.open(path)
     try:
-        mode = stat.S_IMODE(path.stat().st_mode)
-        assert mode == 0o600
+        if os.name != "nt":  # Windows has no owner-only mode bits
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
     finally:
         database.close()
 

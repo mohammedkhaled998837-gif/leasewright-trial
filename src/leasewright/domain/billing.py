@@ -69,6 +69,7 @@ class InvoiceDraft:
     subtotal_cents: Cents
     tax_cents: Cents
     total_cents: Cents
+    tax_rate_bp: int | None = None
 
 
 def invoice_number(lease_code: str, period: Period) -> str:
@@ -210,6 +211,13 @@ def _charge_amount(
     return charge.amount_cents
 
 
+def line_totals(lines: tuple[BillingLine, ...], tax_rate_bp: int) -> tuple[int, int, int]:
+    """Price a period once, including a final period with no chargeable lines."""
+    subtotal = sum(line.amount_cents for line in lines)
+    taxable = sum(line.amount_cents for line in lines if line.taxable)
+    return subtotal, taxable, apply_rate(taxable, Decimal(tax_rate_bp) / BASE_POINTS)
+
+
 def assemble_invoice(
     *,
     lease: Lease,
@@ -238,9 +246,7 @@ def assemble_invoice(
             period_start=period.start.isoformat(),
             period_end=period.end.isoformat(),
         )
-    subtotal = sum(line.amount_cents for line in lines)
-    taxable_subtotal = sum(line.amount_cents for line in lines if line.taxable)
-    tax = apply_rate(taxable_subtotal, Decimal(tax_rate_bp) / BASE_POINTS)
+    subtotal, _, tax = line_totals(lines, tax_rate_bp)
     return InvoiceDraft(
         lease_id=lease.id,
         number=invoice_number(lease.code, period),
@@ -251,6 +257,7 @@ def assemble_invoice(
         subtotal_cents=subtotal,
         tax_cents=tax,
         total_cents=subtotal + tax,
+        tax_rate_bp=tax_rate_bp,
     )
 
 

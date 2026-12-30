@@ -19,9 +19,11 @@ from leasewright.constants import MAX_TAX_RATE_BP
 from leasewright.db.connection import Database
 from leasewright.domain.abatement import abatement_lines
 from leasewright.domain.billing import (
+    BillingLine,
     InvoiceDraft,
     assemble_invoice,
     billing_period,
+    line_totals,
     recurring_lines,
     rent_charge_code,
     rent_lines,
@@ -36,12 +38,13 @@ from leasewright.errors import (
 from leasewright.models.enums import InvoiceStatus, LeaseStatus
 from leasewright.models.lease import Lease
 from leasewright.models.money_docs import Invoice
-from leasewright.money import Cents
+from leasewright.money import Cents, apply_ratio
 from leasewright.store.billing import InvoiceStore
 from leasewright.store.charge_codes import ChargeCodeStore
 from leasewright.store.cpi import CpiStore
 from leasewright.store.lease_terms import AbatementStore, EscalationStore, LeaseChargeStore
 from leasewright.store.leases import LeaseStore
+from leasewright.store.payments import PaymentStore
 from leasewright.store.periods import PeriodStore
 from leasewright.wiring import AuditedComponent
 
@@ -168,6 +171,21 @@ class InvoiceService(AuditedComponent):
                 f"{due_days}",
                 field="due_days",
             )
+        rent, recurring = self._period_lines(lease, period)
+        issue_date = max(period.start, lease.start_date)
+        return assemble_invoice(
+            lease=lease,
+            period=period,
+            issue_date=issue_date,
+            due_date=date.fromordinal(issue_date.toordinal() + due_days),
+            rent=rent,
+            recurring=recurring,
+            tax_rate_bp=tax_rate_bp,
+        )
+
+    def _period_lines(
+        self, lease: Lease, period: Period
+    ) -> tuple[list[BillingLine], list[BillingLine]]:
         codes = self._codes.all()
         rent_code = rent_charge_code(codes)
         schedule = build_schedule(
@@ -196,16 +214,62 @@ class InvoiceService(AuditedComponent):
             charge_code_id=rent_code.id,
             basis=lease.proration_basis,
         )
-        issue_date = max(period.start, lease.start_date)
-        return assemble_invoice(
-            lease=lease,
-            period=period,
-            issue_date=issue_date,
-            due_date=date.fromordinal(issue_date.toordinal() + due_days),
-            rent=[*rent, *credits],
-            recurring=recurring,
-            tax_rate_bp=tax_rate_bp,
-        )
+        return [*rent, *credits], recurring
+
+    def _issue_rate(self, invoice: Invoice, lease: Lease, taxable: int) -> int:
+        """Use the issue-time override even when a batch used a different lease rate."""
+        for entry in self._audit.history("invoice", invoice.id):
+            if entry.action == "invoice.create" and entry.details.get("tax_rate_bp") is not None:
+                return int(entry.details["tax_rate_bp"])
+        # Old bills stored only the taxable lines and the rounded tax.
+        if taxable <= 0:
+            return 0
+        rate = lease.tax_rate_bp
+        if rate is not None and apply_ratio(taxable, rate, 10_000) == invoice.tax_cents:
+            return rate
+        return apply_ratio(invoice.tax_cents, 10_000, taxable)
+
+    def correct_termination(
+        self, lease: Lease, last: date, *, actor: str, occurred_at: str
+    ) -> None:
+        """Credit unused days on the original documents inside the termination transaction."""
+        for invoice in self._invoices.billed_past_termination(lease.id, last):
+            taxable = sum(
+                line.amount_cents for line in self._invoices.lines(invoice.id) if line.taxable
+            )
+            subtotal = base = tax = 0
+            if invoice.period_start <= last:
+                rent, recurring = self._period_lines(lease, Period(invoice.period_start, last))
+                subtotal, base, tax = line_totals(
+                    (*rent, *recurring), self._issue_rate(invoice, lease, taxable)
+                )
+            # Preserve independent adjustments. The original lines remain the as-issued record.
+            delta = subtotal + tax - invoice.subtotal_cents - invoice.tax_cents
+            if delta == 0:
+                continue
+            reason = f"lease {lease.code} terminated on {last} (invoice {invoice.number})"
+            PeriodStore(self._database, self._audit).assert_open(invoice.period_start, what=reason)
+            PaymentStore(self._database, self._audit).release_excess(
+                invoice.id,
+                total_cents=invoice.total_cents + delta,
+                actor=actor,
+                occurred_at=occurred_at,
+                reason=reason,
+            )
+            corrected = self._invoices.adjust(
+                invoice.id,
+                amount_cents=delta,
+                taxable_cents=base - taxable,
+                tax_cents=tax - invoice.tax_cents,
+                reason=reason,
+                source="termination",
+                actor=actor,
+                occurred_at=occurred_at,
+            )
+            if corrected.is_open and self._invoices.outstanding(invoice.id) == 0:
+                self._invoices.set_status(
+                    invoice.id, InvoiceStatus.PAID, actor=actor, occurred_at=occurred_at
+                )
 
     def generate_portfolio(
         self,
