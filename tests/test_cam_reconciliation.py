@@ -210,9 +210,7 @@ def test_an_applied_true_up_clears_the_difference(
         lease_code=active_lease.code, day=date(2026, 1, 10), actor="trial", occurred_at=STAMP
     )
     InvoiceStore(database, audit).issue(invoice.id, actor="trial", occurred_at=STAMP)
-    CamTrueUpService(database, audit).true_up(
-        pool[0], apply=True, actor="trial", occurred_at=STAMP
-    )
+    CamTrueUpService(database, audit).true_up(pool[0], apply=True, actor="trial", occurred_at=STAMP)
     after = service.reconcile(pool[0])
     assert after.difference_cents == 0
     assert after.rows[0].true_up_cents == after.rows[0].allocated_cents - after.rows[0].billed_cents
@@ -240,9 +238,7 @@ def test_a_pool_closes_only_after_every_difference_is_settled(
         lease_code=active_lease.code, day=date(2026, 1, 10), actor="trial", occurred_at=STAMP
     )
     InvoiceStore(database, audit).issue(invoice.id, actor="trial", occurred_at=STAMP)
-    CamTrueUpService(database, audit).true_up(
-        pool_id, apply=True, actor="trial", occurred_at=STAMP
-    )
+    CamTrueUpService(database, audit).true_up(pool_id, apply=True, actor="trial", occurred_at=STAMP)
     store = CamPoolStore(database, audit)
     closed = store.close(pool_id, note="year done", actor="trial", occurred_at=STAMP)
     assert closed.status.value == "closed"

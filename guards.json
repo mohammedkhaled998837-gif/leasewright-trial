@@ -6,7 +6,7 @@
     "A new test file must be registered here, and a count only ever goes up - unless the",
     "cases were turned into parametrized ones, which the changelog has to say."
   ],
-  "test_functions": 1202,
+  "test_functions": 1222,
   "test_files": {
     "tests/test_abatement.py": 9,
     "tests/test_adjustments.py": 9,
@@ -105,6 +105,7 @@
     "tests/test_deposit_shortfall.py": 1,
     "tests/test_income_density.py": 1,
     "tests/test_income_density_service.py": 2,
+    "tests/test_final_billing.py": 13,
     "tests/test_first_bill.py": 1,
     "tests/test_first_bill_service.py": 2,
     "tests/test_escalations.py": 3,

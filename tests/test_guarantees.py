@@ -122,9 +122,7 @@ def test_a_negative_cap_is_refused(guarantors: GuarantorStore, active_lease: Lea
 
 def test_a_missing_lease_is_reported_as_not_found(guarantors: GuarantorStore) -> None:
     with pytest.raises(NotFound):
-        guarantors.create(
-            actor="trial", occurred_at=STAMP, lease_id=999, party_id=1, cap_cents=100
-        )
+        guarantors.create(actor="trial", occurred_at=STAMP, lease_id=999, party_id=1, cap_cents=100)
 
 
 def test_the_disposition_shows_what_the_guarantee_covers(

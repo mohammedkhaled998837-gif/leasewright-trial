@@ -348,9 +348,7 @@ def test_audit_recent_returns_newest_first(database: Database, properties: Prope
 def test_dates_are_stored_as_iso_text(properties: PropertyStore, property_id: int) -> None:
     # The store never accepts a date object where a timestamp string belongs.
     with pytest.raises(UnusableInput):
-        properties.update(
-            property_id, {"name": date(2026, 1, 1)}, actor="trial", occurred_at=STAMP
-        )
+        properties.update(property_id, {"name": date(2026, 1, 1)}, actor="trial", occurred_at=STAMP)
 
 
 def test_a_unit_update_refuses_a_non_positive_area(
