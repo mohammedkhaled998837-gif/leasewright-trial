@@ -11,7 +11,9 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import click
@@ -65,10 +67,14 @@ def command_path(line: str) -> list[str]:
 def test_the_readme_walkthrough_runs(tmp_path: Path) -> None:
     lines = command_lines((REPO_ROOT / "README.md").read_text(encoding="utf-8"))
     assert len(lines) >= 10, "the README walkthrough should stay a real walkthrough"
-    database = str(tmp_path / "walkthrough.db")
+    database = (tmp_path / "walkthrough.db").as_posix()
     environment = {**os.environ, "LEASEWRIGHT_ACTOR": "docs"}
+    # The program installed beside this interpreter, whether or not that folder is on PATH.
+    beside = os.pathsep.join([str(Path(sys.executable).parent), os.environ.get("PATH", "")])
+    program = shutil.which("leasewright", path=beside)
+    assert program, "leasewright is not installed"
     for line in lines:
-        command = shlex.split(line.replace("demo.db", database))
+        command = [program, *shlex.split(line.replace("demo.db", database))[1:]]
         result = subprocess.run(
             command, capture_output=True, text=True, env=environment, check=False
         )
