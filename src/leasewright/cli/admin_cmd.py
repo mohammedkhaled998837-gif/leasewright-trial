@@ -13,6 +13,7 @@ from leasewright.cli import (
 )
 from leasewright.cli.render import choose, key_values, section, table
 from leasewright.db.migrations import MIGRATIONS, current_version
+from leasewright.errors import EnvironmentProblem
 from leasewright.service.backup import backup, restore, verify
 from leasewright.service.health import HealthService
 from leasewright.store.periods import PeriodStore
@@ -65,7 +66,10 @@ def admin_verify_backup(app: AppContext, source: str) -> tuple[int, str]:
 def admin_restore(app: AppContext, source: str) -> tuple[int, str]:
     """Replace the live database with a verified backup."""
     app.database.close()
-    written, version = restore(source, app.config.database_path)
+    try:
+        written, version = restore(source, app.config.database_path)
+    except OSError as exc:
+        raise EnvironmentProblem(f"restore failed: {exc}", path=app.config.database_path) from exc
     text = key_values(
         [
             ("restored", str(written)),

@@ -9,10 +9,13 @@ refusal the program itself chose. An unhandled exception is the failure.
 
 from __future__ import annotations
 
+import os
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 import click
+import pytest
 from click.testing import CliRunner
 
 from leasewright.cli import main
@@ -99,7 +102,11 @@ def _leaves(
     return found
 
 
-def test_every_command_answers_instead_of_raising(tmp_path: Path) -> None:
+def test_every_command_answers_instead_of_raising(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The command walk uses relative file arguments for backup and restore.
+    monkeypatch.chdir(tmp_path)
     runner = CliRunner()
     db_path = str(tmp_path / "roll.db")
     seed(runner, db_path)
@@ -129,3 +136,36 @@ def test_every_command_answers_instead_of_raising(tmp_path: Path) -> None:
 
 def _main() -> click.Command:
     return main
+
+
+def test_restore_releases_every_command_connection_before_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    live = tmp_path / "roll.db"
+    copy = tmp_path / "backup.db"
+    connections: list[sqlite3.Connection] = []
+    connect = sqlite3.connect
+    replace = os.replace
+    replaced: list[Path] = []
+
+    def track(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection: sqlite3.Connection = connect(*args, **kwargs)
+        connections.append(connection)
+        return connection
+
+    def check_closed(source: Path, target: Path) -> None:
+        assert connections
+        for connection in connections:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                connection.execute("SELECT 1")
+        replace(source, target)
+        replaced.append(target)
+
+    monkeypatch.setattr(sqlite3, "connect", track)
+    assert run_cli(runner, str(live), "admin", "migrate").exit_code == 0
+    assert run_cli(runner, str(live), "admin", "backup", str(copy)).exit_code == 0
+    monkeypatch.setattr(os, "replace", check_closed)
+    result = run_cli(runner, str(live), "admin", "restore", str(copy))
+    assert result.exit_code == 0, result.exception
+    assert live in replaced

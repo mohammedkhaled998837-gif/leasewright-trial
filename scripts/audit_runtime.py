@@ -48,7 +48,16 @@ def main() -> int:
         path = Path(directory) / "runtime-requirements.txt"
         path.write_text(requirements, encoding="utf-8")
         audited = subprocess.run(
-            ["uv", "run", "pip-audit", "--strict", "--requirement", str(path)],
+            [
+                sys.executable,
+                "-m",
+                "pip_audit",
+                "--strict",
+                "--no-deps",
+                "--disable-pip",
+                "--requirement",
+                str(path),
+            ],
             cwd=REPO_ROOT,
             check=False,
         )

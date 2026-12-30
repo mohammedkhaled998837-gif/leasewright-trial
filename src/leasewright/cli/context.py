@@ -84,15 +84,19 @@ class AppContext:
 def build_context(database_path: str, actor: str, json_mode: bool) -> AppContext:
     config = AppConfig.from_env(database_path=database_path, actor=actor)
     database = Database.open(database_path)
-    apply_migrations(database)
-    audit = AuditTrail(database)
-    install_guard(database, PeriodStore(database, audit))
-    return AppContext(
-        config=config,
-        database=database,
-        audit=audit,
-        json_mode=json_mode,
-    )
+    try:
+        apply_migrations(database)
+        audit = AuditTrail(database)
+        install_guard(database, PeriodStore(database, audit))
+        return AppContext(
+            config=config,
+            database=database,
+            audit=audit,
+            json_mode=json_mode,
+        )
+    except BaseException:
+        database.close()
+        raise
 
 
 def resolve_actor(option_value: str | None) -> str:

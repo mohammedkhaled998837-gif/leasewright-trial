@@ -50,7 +50,7 @@ jobs:
         # machine cannot rely on. It blocks the build and never the tag, and CONTRIBUTING says
         # so. It audits the runtime dependency set only - what a user installs - so a dev
         # tool's advisory cannot turn the product's audit red.
-        run: uv run python scripts/audit_runtime.py
+        run: uv run --locked --with pip-audit==2.10.1 python scripts/audit_runtime.py
       - name: Tracked-tree hygiene
         run: uv run pytest -q tests/test_hygiene.py
 

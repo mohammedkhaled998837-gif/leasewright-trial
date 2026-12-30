@@ -52,10 +52,14 @@ class Database:
             raise EnvironmentProblem(f"cannot open the database: {exc}", path=location) from exc
         connection.row_factory = sqlite3.Row
         database = cls(connection, location)
-        database._configure()
-        if location != ":memory:":
-            os.chmod(location, PRIVATE_FILE_MODE)
-        return database
+        try:
+            database._configure()
+            if location != ":memory:":
+                os.chmod(location, PRIVATE_FILE_MODE)
+            return database
+        except BaseException:
+            database.close()
+            raise
 
     def _configure(self) -> None:
         cursor = self._connection.cursor()
@@ -142,8 +146,8 @@ class Database:
         return None if row is None else row[0]
 
     def close(self) -> None:
-        if self._connection.in_transaction:
-            self._connection.execute("ROLLBACK")
+        # SQLite rolls back pending work on close. close() itself is idempotent,
+        # while reading in_transaction after an early restore close would raise.
         self._connection.close()
 
     def __enter__(self) -> Database:

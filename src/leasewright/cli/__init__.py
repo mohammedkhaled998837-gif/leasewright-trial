@@ -73,6 +73,7 @@ def context_for(ctx: click.Context) -> AppContext:
     if isinstance(existing, AppContext):
         return existing
     built = build_context(parent["database_path"], parent["actor"], bool(parent.get("json", False)))
+    ctx.call_on_close(built.database.close)
     parent["app_context"] = built
     return built
 
@@ -154,14 +155,14 @@ def record_unexpected(command: str, error: BaseException, database_path: str) ->
         from leasewright.db.connection import Database
         from leasewright.error_journal import ErrorJournal
 
-        database = Database.open(database_path)
-        ErrorJournal(database, AuditTrail(database)).record(
-            occurred_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            command=command,
-            error_code=type(error).__name__,
-            message=str(error),
-            error=error,
-        )
+        with Database.open(database_path) as database:
+            ErrorJournal(database, AuditTrail(database)).record(
+                occurred_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                command=command,
+                error_code=type(error).__name__,
+                message=str(error),
+                error=error,
+            )
     except Exception:
         return
 

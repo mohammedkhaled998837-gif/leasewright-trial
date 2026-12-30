@@ -9,7 +9,9 @@ half-copied file cannot quietly replace a working one.
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
+import tempfile
 from pathlib import Path
 
 from leasewright.db.connection import PRIVATE_FILE_MODE, Database
@@ -80,16 +82,33 @@ def restore(source: str | Path, target: str | Path) -> tuple[Path, int]:
     """Replace ``target`` with a verified backup, keeping a copy of the old file."""
     verified = verify(source)
     destination = Path(target).expanduser()
-    if destination.exists():
-        rescue = destination.with_suffix(destination.suffix + ".pre-restore")
-        if rescue.exists():
-            raise UnusableInput(
-                f"refusing to overwrite the pre-restore copy: {rescue}", path=str(rescue)
-            )
-        os.replace(destination, rescue)
-    payload = Path(source).expanduser().read_bytes()
-    destination.write_bytes(payload)
-    os.chmod(destination, PRIVATE_FILE_MODE)
+    rescue = destination.with_suffix(destination.suffix + ".pre-restore")
+    existing = destination.exists()
+    if existing and rescue.exists():
+        raise UnusableInput(
+            f"refusing to overwrite the pre-restore copy: {rescue}", path=str(rescue)
+        )
+
+    # Prepare the complete file on the same filesystem before touching the live path.
+    descriptor, name = tempfile.mkstemp(dir=destination.parent)
+    staged = Path(name)
+    try:
+        with os.fdopen(descriptor, "wb") as output, Path(source).expanduser().open("rb") as stream:
+            shutil.copyfileobj(stream, output)
+        os.chmod(staged, PRIVATE_FILE_MODE)
+        # A hard link preserves the old file without ever removing the live name.
+        # It also fails safely if someone else just created the rescue file.
+        if existing:
+            os.link(destination, rescue)
+        try:
+            os.replace(staged, destination)
+        except BaseException:
+            if existing:
+                rescue.unlink()
+            raise
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
     return destination, verified
 
 

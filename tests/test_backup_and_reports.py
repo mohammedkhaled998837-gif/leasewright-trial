@@ -67,7 +67,8 @@ def test_restore_replaces_the_database_and_keeps_the_old_one(
     live.write_bytes(Path(database.path).read_bytes())
     written, version = restore(target, live)
     assert written == live
-    assert version == current_version(Database.open(live))
+    with Database.open(live) as restored:
+        assert version == current_version(restored)
     assert (live.parent / (live.name + ".pre-restore")).exists()
 
 
@@ -209,3 +210,31 @@ def test_migrations_apply_to_a_fresh_file(tmp_path: Path) -> None:
         assert apply_migrations(database) == current_version(database)
     finally:
         database.close()
+
+
+def test_failed_install_preserves_live_database_and_allows_retry(
+    database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = backup(database, tmp_path / "backup.db")
+    live = tmp_path / "data" / "live.db"
+    live.parent.mkdir()
+    with Database.open(live) as old:
+        old.execute("CREATE TABLE original (id INTEGER)")
+    before = live.read_bytes()
+    files = set(live.parent.iterdir())
+    replace = os.replace
+
+    def fail_install(src: Path, dst: Path) -> None:
+        if dst == live and src != live.parent / "live.db.pre-restore":
+            raise PermissionError("installation failed")
+        replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_install)
+        with pytest.raises(PermissionError, match="installation failed"):
+            restore(source, live)
+    assert live.read_bytes() == before
+    assert set(live.parent.iterdir()) == files
+    restore(source, live)
+    assert (live.parent / "live.db.pre-restore").read_bytes() == before
+    assert verify(live) == verify(source)
