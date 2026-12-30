@@ -34,7 +34,7 @@ def main() -> int:
     try:
         if run([sys.executable, "-m", "venv", str(venv)]) != 0:
             return 1
-        python = venv / ("Scripts" if os.name == "nt" else "bin") / "python"
+        python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         if run([str(python), "-m", "pip", "install", "--quiet", "--upgrade", "pip"]) != 0:
             return 1
         if run([str(python), "-m", "pip", "install", "--quiet", "-e", ".[dev]"]) != 0:

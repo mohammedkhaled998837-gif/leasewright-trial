@@ -9,9 +9,9 @@ counter that records `none` instead of the actor is a broken audit trail.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 from leasewright.cli import main
@@ -35,11 +35,10 @@ def _module(*args: str, env: dict[str, str] | None = None) -> subprocess.Complet
 
 
 def _script() -> str | None:
-    found = shutil.which("leasewright")
-    if found:
-        return found
-    candidate = REPO_ROOT / ".venv" / "bin" / "leasewright"
-    return str(candidate) if candidate.exists() else None
+    # clean_install runs the venv interpreter without activating it on PATH.
+    name = "leasewright.exe" if os.name == "nt" else "leasewright"
+    candidate = Path(sysconfig.get_path("scripts")) / name
+    return str(candidate) if candidate.is_file() else None
 
 
 def test_the_module_door_opens() -> None:
