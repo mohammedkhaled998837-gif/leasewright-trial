@@ -29,6 +29,7 @@ class Lease:
     termination_reason: str | None
     created_at: str
     updated_at: str
+    tax_rate_bp: int | None = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Lease:
@@ -47,6 +48,7 @@ class Lease:
             notice_days=row["notice_days"],
             terminated_on=parse_optional_date(row["terminated_on"]),
             termination_reason=row["termination_reason"],
+            tax_rate_bp=row["tax_rate_bp"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )

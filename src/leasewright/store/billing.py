@@ -31,18 +31,23 @@ def _late_fee_reason(today: date) -> str:
 
 
 class InvoiceStore(InvoiceRecords):
+    def existing_number(self, draft: InvoiceDraft) -> str | None:
+        """A full month billed before termination also covers its shortened period."""
+        row = self._database.query_one(
+            "SELECT number FROM invoices WHERE lease_id = ? AND period_start = ? "
+            "AND period_end >= ?",
+            (draft.lease_id, draft.period.start.isoformat(), draft.period.end.isoformat()),
+        )
+        return None if row is None else str(row["number"])
+
     def create_from_draft(self, draft: InvoiceDraft, *, actor: str, occurred_at: str) -> Invoice:
         """Persist a draft atomically: the invoice and every line land together."""
         with self._database.transaction():
             LeaseStore(self._database, self._audit).get(draft.lease_id)
-            clash = self._database.query_one(
-                "SELECT number FROM invoices WHERE lease_id = ? AND period_start = ? "
-                "AND period_end = ?",
-                (draft.lease_id, draft.period.start.isoformat(), draft.period.end.isoformat()),
-            )
+            clash = self.existing_number(draft)
             if clash is not None:
                 raise Conflict(
-                    f"lease already has invoice {clash['number']} for that period",
+                    f"lease already has invoice {clash} for that period",
                     lease_id=draft.lease_id,
                     period_start=draft.period.start.isoformat(),
                 )

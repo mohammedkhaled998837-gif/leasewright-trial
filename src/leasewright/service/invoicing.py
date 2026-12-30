@@ -19,6 +19,7 @@ from leasewright.constants import MAX_TAX_RATE_BP
 from leasewright.db.connection import Database
 from leasewright.domain.abatement import abatement_lines
 from leasewright.domain.billing import (
+    InvoiceDraft,
     assemble_invoice,
     billing_period,
     recurring_lines,
@@ -33,6 +34,7 @@ from leasewright.errors import (
     UnusableInput,
 )
 from leasewright.models.enums import InvoiceStatus, LeaseStatus
+from leasewright.models.lease import Lease
 from leasewright.models.money_docs import Invoice
 from leasewright.money import Cents
 from leasewright.store.billing import InvoiceStore
@@ -76,8 +78,11 @@ class InvoicePreview:
 
 
 class InvoiceService(AuditedComponent):
-    def __init__(self, database: Database, audit: AuditTrail) -> None:
+    def __init__(
+        self, database: Database, audit: AuditTrail, *, default_tax_rate_bp: int = 0
+    ) -> None:
         super().__init__(database, audit)
+        self._default_tax_rate_bp = default_tax_rate_bp
         self._leases = LeaseStore(database, audit)
         self._escalations = EscalationStore(database, audit)
         self._charges = LeaseChargeStore(database, audit)
@@ -92,24 +97,61 @@ class InvoiceService(AuditedComponent):
         day: date,
         actor: str,
         occurred_at: str,
-        tax_rate_bp: int = 0,
+        tax_rate_bp: int | None = None,
         due_days: int = 30,
     ) -> Invoice:
         """Build and store the invoice that covers ``day`` for one lease."""
-        lease = self._leases.by_code(lease_code)
-        if lease.status not in {LeaseStatus.ACTIVE, LeaseStatus.HOLDOVER}:
-            raise RuleViolation(
-                f"lease {lease.code} is {lease.status.value}; only running leases are billed",
-                lease_code=lease.code,
-            )
-        period = billing_period(lease, day)
-        PeriodStore(self._database, self._audit).assert_open(
-            period.start, what=f"billing lease {lease.code} for {period.start:%B %Y}"
+        return self._generate(
+            lease_code, day, tax_rate_bp, due_days, actor, occurred_at, remember_rate=True
         )
-        draft = self._build_draft(lease, period, tax_rate_bp, due_days)
-        return self._invoices.create_from_draft(draft, actor=actor, occurred_at=occurred_at)
 
-    def _build_draft(self, lease: Any, period: Period, tax_rate_bp: int, due_days: int):  # type: ignore[no-untyped-def]
+    def _generate(
+        self,
+        lease_code: str,
+        day: date,
+        tax_rate_bp: int | None,
+        due_days: int,
+        actor: str,
+        occurred_at: str,
+        *,
+        remember_rate: bool,
+    ) -> Invoice:
+        with self._database.transaction():
+            lease = self._leases.by_code(lease_code)
+            if lease.status not in {LeaseStatus.ACTIVE, LeaseStatus.HOLDOVER} and not (
+                lease.status is LeaseStatus.TERMINATED
+                and self._leases.final_month(day, lease_id=lease.id)
+            ):
+                raise RuleViolation(
+                    f"lease {lease.code} is {lease.status.value} and cannot bill this month",
+                    lease_code=lease.code,
+                )
+            period = billing_period(lease, day)
+            PeriodStore(self._database, self._audit).assert_open(
+                period.start, what=f"billing lease {lease.code} for {period.start:%B %Y}"
+            )
+            draft = self._build_draft(lease, period, tax_rate_bp, due_days)
+            invoice = self._invoices.create_from_draft(draft, actor=actor, occurred_at=occurred_at)
+            # A first explicit single-lease rate establishes the term on an unpriced
+            # lease. A batch override or a preview must never change lease terms.
+            if remember_rate and tax_rate_bp is not None and lease.tax_rate_bp is None:
+                self._leases.update(
+                    lease.id, {"tax_rate_bp": tax_rate_bp}, actor=actor, occurred_at=occurred_at
+                )
+            return invoice
+
+    def _billing_leases(self, day: date, property_code: str | None = None) -> list[Lease]:
+        running = self._leases.active_on(day, property_code)
+        ending = self._leases.final_month(day, property_code=property_code)
+        return sorted(running + ending, key=lambda lease: lease.code)
+
+    def _build_draft(
+        self, lease: Lease, period: Period, tax_rate_bp: int | None, due_days: int
+    ) -> InvoiceDraft:
+        if tax_rate_bp is None:
+            tax_rate_bp = lease.tax_rate_bp
+        if tax_rate_bp is None:
+            tax_rate_bp = self._default_tax_rate_bp
         if not 0 <= tax_rate_bp <= MAX_TAX_RATE_BP:
             # The flag is ranged on the command line, but a batch run takes the rate from the
             # environment, and a rate above the whole would tax more than the bill.
@@ -171,23 +213,24 @@ class InvoiceService(AuditedComponent):
         day: date,
         actor: str,
         occurred_at: str,
-        tax_rate_bp: int = 0,
+        tax_rate_bp: int | None = None,
         due_days: int = 30,
         property_code: str | None = None,
     ) -> GenerationResult:
-        """Bill every running lease that covers ``day``, collecting failures."""
+        """Bill running leases and final months, collecting failures."""
         invoices: list[Invoice] = []
         failures: list[dict[str, Any]] = []
-        for lease in self._leases.active_on(day, property_code):
+        for lease in self._billing_leases(day, property_code):
             try:
                 invoices.append(
-                    self.generate_for_lease(
-                        lease_code=lease.code,
-                        day=day,
-                        actor=actor,
-                        occurred_at=occurred_at,
-                        tax_rate_bp=tax_rate_bp,
-                        due_days=due_days,
+                    self._generate(
+                        lease.code,
+                        day,
+                        tax_rate_bp,
+                        due_days,
+                        actor,
+                        occurred_at,
+                        remember_rate=False,
                     )
                 )
             except LeasewrightError as error:
@@ -201,7 +244,7 @@ class InvoiceService(AuditedComponent):
         return GenerationResult(tuple(invoices), tuple(failures))
 
     def preview_portfolio(
-        self, *, day: date, tax_rate_bp: int = 0, due_days: int = 30
+        self, *, day: date, tax_rate_bp: int | None = None, due_days: int = 30
     ) -> list[InvoicePreview]:
         """What a billing run would issue on ``day``, without issuing any of it.
 
@@ -210,7 +253,7 @@ class InvoiceService(AuditedComponent):
         would refuse as a clash.
         """
         previews: list[InvoicePreview] = []
-        for lease in self._leases.active_on(day):
+        for lease in self._billing_leases(day):
             try:
                 period = billing_period(lease, day)
                 draft = self._build_draft(lease, period, tax_rate_bp, due_days)
@@ -229,11 +272,6 @@ class InvoiceService(AuditedComponent):
                     )
                 )
                 continue
-            clash = self._database.query_one(
-                "SELECT number FROM invoices WHERE lease_id = ? AND period_start = ? "
-                "AND period_end = ?",
-                (lease.id, period.start.isoformat(), period.end.isoformat()),
-            )
             previews.append(
                 InvoicePreview(
                     lease_code=lease.code,
@@ -243,7 +281,7 @@ class InvoiceService(AuditedComponent):
                     subtotal_cents=draft.subtotal_cents,
                     tax_cents=draft.tax_cents,
                     total_cents=draft.total_cents,
-                    existing_number=None if clash is None else clash["number"],
+                    existing_number=self._invoices.existing_number(draft),
                     refusal=None,
                 )
             )

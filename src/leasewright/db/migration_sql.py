@@ -426,3 +426,8 @@ PAYMENT_REFUNDS: tuple[str, ...] = (
     """,
     "CREATE INDEX idx_payment_refunds_payment ON payment_refunds (payment_id)",
 )
+
+# NULL leaves existing leases on the configured default. Zero is an explicit rate.
+LEASE_TAX_RATE: tuple[str, ...] = (
+    "ALTER TABLE leases ADD COLUMN tax_rate_bp INTEGER CHECK (tax_rate_bp BETWEEN 0 AND 10000)",
+)

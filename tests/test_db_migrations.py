@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from leasewright.db import migrations
 from leasewright.db.connection import Database
 from leasewright.db.migrations import (
     MIGRATIONS,
@@ -62,6 +63,53 @@ def test_contiguity_refuses_a_broken_registry(versions: list[int]) -> None:
 
 def test_apply_reports_the_version(database: Database) -> None:
     assert current_version(database) == len(MIGRATIONS)
+
+
+def test_migrating_a_version_22_book_preserves_the_issued_invoice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "old.db"
+    old = Database.open(path)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(migrations, "MIGRATIONS", MIGRATIONS[:22])
+            assert apply_migrations(old) == 22
+        old.execute(
+            "INSERT INTO properties (code, name, street, city, country_code, "
+            "created_at, updated_at) "
+            "VALUES ('P1', 'Depot', 'Main', 'Springfield', 'US', 'now', 'now')"
+        )
+        old.execute(
+            "INSERT INTO units (property_id, code, area_milli_sqm, status, market_rent_cents, "
+            "created_at, updated_at) VALUES (1, 'A', 100000, 'vacant', 1000, 'now', 'now')"
+        )
+        old.execute(
+            "INSERT INTO parties (code, legal_name, created_at, updated_at) "
+            "VALUES ('T', 'Acme', 'now', 'now')"
+        )
+        old.execute(
+            "INSERT INTO leases (code, unit_id, party_id, status, start_date, proration_basis, "
+            "base_rent_cents, created_at, updated_at) "
+            "VALUES ('L', 1, 1, 'active', '2026-01-01', 'actual_actual', 100000, 'now', 'now')"
+        )
+        old.execute(
+            "INSERT INTO invoices (number, lease_id, period_start, period_end, "
+            "issue_date, due_date, "
+            "status, subtotal_cents, tax_cents, total_cents, created_at, updated_at) "
+            "VALUES ('OLD', 1, '2026-01-01', '2026-01-31', '2026-01-01', '2026-02-01', "
+            "'issued', 110000, 1000, 111000, 'now', 'now')"
+        )
+        before = dict(old.query("SELECT * FROM invoices")[0])
+    finally:
+        old.close()
+    reopened = Database.open(path)
+    try:
+        assert apply_migrations(reopened) == len(MIGRATIONS)
+        assert reopened.scalar("SELECT tax_rate_bp FROM leases") is None
+        assert dict(reopened.query("SELECT * FROM invoices")[0]) == before
+        assert apply_migrations(reopened) == len(MIGRATIONS)
+    finally:
+        reopened.close()
 
 
 def test_fresh_database_has_version_zero(tmp_path: Path) -> None:

@@ -27,7 +27,7 @@ from leasewright.calendar_math import (
 from leasewright.constants import MAX_TAX_RATE_BP
 from leasewright.domain.escalations import RentStep, steps_within
 from leasewright.errors import RuleViolation, UnusableInput
-from leasewright.models.enums import ChargeKind, Frequency
+from leasewright.models.enums import ChargeKind, Frequency, LeaseStatus
 from leasewright.models.lease import Lease, LeaseCharge
 from leasewright.models.money_docs import InvoiceLine
 from leasewright.models.portfolio import ChargeCode
@@ -256,13 +256,18 @@ def assemble_invoice(
 
 def billing_period(lease: Lease, day: date) -> Period:
     """The month period an invoice for ``day`` covers, clipped to the lease term."""
+    month = month_period(day.year, day.month)
+    if lease.status is LeaseStatus.TERMINATED:
+        last = lease.terminated_on
+        if last is None or not month.start <= last <= month.end:
+            raise RuleViolation(f"lease {lease.code} is terminated", lease_code=lease.code)
+        return Period(max(month.start, lease.start_date), last)
     if day < lease.start_date:
         raise RuleViolation(
             f"lease {lease.code} starts on {lease.start_date}", lease_code=lease.code
         )
     if lease.end_date is not None and day > lease.end_date:
         raise RuleViolation(f"lease {lease.code} ended on {lease.end_date}", lease_code=lease.code)
-    month = month_period(day.year, day.month)
     start = max(month.start, lease.start_date)
     end = month.end if lease.end_date is None else min(month.end, lease.end_date)
     return Period(start, end)

@@ -31,7 +31,7 @@ BILLING_OPTIONS = (
         "--tax-rate-bp",
         default=None,
         type=click.IntRange(0, 10_000),
-        help="Defaults to $LEASEWRIGHT_TAX_RATE_BP, then zero.",
+        help="Sets an unset lease rate. Defaults to the lease rate, then $LEASEWRIGHT_TAX_RATE_BP.",
     ),
     click.option("--due-days", default=30, show_default=True, type=click.IntRange(0, 365)),
 )
@@ -44,19 +44,22 @@ def billing_options(command: Any) -> Any:
     return command
 
 
+def _invoice_service(app: AppContext) -> InvoiceService:
+    return InvoiceService(app.database, app.audit, default_tax_rate_bp=app.config.tax_rate_bp)
+
+
 def generation_call(
     app: AppContext, day: datetime | None, tax_rate_bp: int | None, due_days: int
 ) -> dict[str, Any]:
     """The arguments both generate commands pass to the service, built once.
 
-    The tax rate falls back to the configured one, so the documented variable
-    changes the invoice and a flag still wins when someone passes one.
+    Keep an omitted rate distinct from zero so each lease gets its own default.
     """
     return {
         "day": app.today if day is None else day.date(),
         "actor": app.require_actor(),
         "occurred_at": app.stamp(),
-        "tax_rate_bp": app.config.tax_rate_bp if tax_rate_bp is None else tax_rate_bp,
+        "tax_rate_bp": tax_rate_bp,
         "due_days": due_days,
     }
 
@@ -95,7 +98,7 @@ def invoice_generate(
 ) -> tuple[int, str]:
     """Generate the invoice for one lease's month."""
 
-    record = InvoiceService(app.database, app.audit).generate_for_lease(
+    record = _invoice_service(app).generate_for_lease(
         lease_code=lease_code, **generation_call(app, day, tax_rate_bp, due_days)
     )
     lines = InvoiceStore(app.database, app.audit).lines(record.id)
@@ -125,7 +128,7 @@ def invoice_generate(
     "--tax-rate-bp",
     default=None,
     type=click.IntRange(0, 10_000),
-    help="Defaults to $LEASEWRIGHT_TAX_RATE_BP, then zero.",
+    help="Defaults to each lease's tax rate, then $LEASEWRIGHT_TAX_RATE_BP, then zero.",
 )
 @click.option("--due-days", default=30, show_default=True, type=click.IntRange(0, 365))
 @click.option(
@@ -142,9 +145,9 @@ def invoice_generate_all(
     due_days: int,
     property_code: str | None,
 ) -> tuple[int, str]:
-    """Generate invoices for every running lease, reporting what was refused."""
+    """Generate running and final invoices, reporting what was refused."""
 
-    service = InvoiceService(app.database, app.audit)
+    service = _invoice_service(app)
     if property_code is not None:
         # A mistyped property code must not read as a quiet month: the run bills nothing and
         # the operator would file that as "already billed".
@@ -414,7 +417,7 @@ GROUPS = (invoice_group,)
     "--tax-rate-bp",
     default=None,
     type=click.IntRange(0, 10_000),
-    help="Defaults to $LEASEWRIGHT_TAX_RATE_BP, then zero.",
+    help="Defaults to each lease's tax rate, then $LEASEWRIGHT_TAX_RATE_BP, then zero.",
 )
 @click.option("--due-days", default=30, show_default=True, type=click.IntRange(0, 365))
 @csv_option("Write the same rows to a spreadsheet instead of printing them.")
@@ -432,7 +435,7 @@ def invoice_preview(
     it writes nothing, which makes it the safe way to look before a month is billed.
     """
     call = generation_call(app, day, tax_rate_bp, due_days)
-    rows = InvoiceService(app.database, app.audit).preview_portfolio(
+    rows = _invoice_service(app).preview_portfolio(
         day=call["day"], tax_rate_bp=call["tax_rate_bp"], due_days=call["due_days"]
     )
     if csv_path is not None:

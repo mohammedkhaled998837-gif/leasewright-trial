@@ -11,8 +11,8 @@ from collections.abc import Mapping
 from datetime import date
 from typing import Any
 
-from leasewright.calendar_math import ProrationBasis
-from leasewright.constants import MAX_BILLING_DAY, MIN_BILLING_DAY
+from leasewright.calendar_math import ProrationBasis, month_period
+from leasewright.constants import MAX_BILLING_DAY, MAX_TAX_RATE_BP, MIN_BILLING_DAY
 from leasewright.domain.leases import check_termination, next_status_for_expiry
 from leasewright.errors import Conflict, NotFound, RuleViolation, UnusableInput
 from leasewright.models.enums import InvoiceStatus, LeaseStatus
@@ -32,6 +32,15 @@ LEASE_ORDER_COLUMNS = ("code", "start_date", "base_rent_cents")
 OPEN_STATUSES = (LeaseStatus.ACTIVE.value, LeaseStatus.HOLDOVER.value)
 
 
+def _tax_rate(value: object) -> int:
+    rate = as_int(value)
+    if not 0 <= rate <= MAX_TAX_RATE_BP:
+        raise UnusableInput(
+            "tax rate must be between 0 and 10000 basis points", field="tax_rate_bp"
+        )
+    return rate
+
+
 class LeaseStore(AuditedComponent):
     def create(
         self,
@@ -48,6 +57,7 @@ class LeaseStore(AuditedComponent):
         billing_day: int = 1,
         deposit_cents: int = 0,
         notice_days: int = 0,
+        tax_rate_bp: int | None = None,
     ) -> Lease:
         if base_rent_cents < 0:
             raise UnusableInput("base rent must not be negative", field="base_rent_cents")
@@ -75,7 +85,8 @@ class LeaseStore(AuditedComponent):
             lease_id = self._database.insert(
                 "INSERT INTO leases (code, unit_id, party_id, status, start_date, end_date, "
                 "billing_day, proration_basis, base_rent_cents, deposit_cents, notice_days, "
-                "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "tax_rate_bp, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     as_text(code),
                     unit_id,
@@ -88,6 +99,7 @@ class LeaseStore(AuditedComponent):
                     base_rent_cents,
                     deposit_cents,
                     notice_days,
+                    None if tax_rate_bp is None else _tax_rate(tax_rate_bp),
                     occurred_at,
                     occurred_at,
                 ),
@@ -119,17 +131,21 @@ class LeaseStore(AuditedComponent):
         """Refuse a term that collides with an active lease on the same unit.
 
         An open-ended lease (no end date) overlaps everything from its start, so
-        it is compared with an effectively infinite end.
+        it is compared with an effectively infinite end. A terminated lease held
+        the unit through its last day and is billed for it, so that day counts too.
         """
         rows = self._database.query(
             "SELECT code, start_date, end_date FROM leases "
-            "WHERE unit_id = ? AND status IN (?, ?) AND id IS NOT ? "
-            "AND (end_date IS NULL OR end_date >= ?) AND (start_date <= ? OR ? IS NULL)",
+            "WHERE unit_id = ? AND id IS NOT ? "
+            "AND ((status IN (?, ?) AND (end_date IS NULL OR end_date >= ?)) "
+            "OR (status = ? AND terminated_on >= ?)) AND (start_date <= ? OR ? IS NULL)",
             (
                 unit_id,
+                exclude_lease_id,
                 OPEN_STATUSES[0],
                 OPEN_STATUSES[1],
-                exclude_lease_id,
+                start_date.isoformat(),
+                LeaseStatus.TERMINATED.value,
                 start_date.isoformat(),
                 "9999-12-31" if end_date is None else end_date.isoformat(),
                 None if end_date is None else end_date.isoformat(),
@@ -161,6 +177,7 @@ class LeaseStore(AuditedComponent):
             "base_rent_cents": as_int,
             "deposit_cents": as_int,
             "notice_days": as_int,
+            "tax_rate_bp": _tax_rate,
             "proration_basis": lambda value: ProrationBasis(str(value)).value,
             "termination_reason": as_optional_text,
         }
@@ -398,6 +415,32 @@ class LeaseStore(AuditedComponent):
                 property_code,
                 limit,
                 offset,
+            ),
+        )
+        return [Lease.from_row(row) for row in rows]
+
+    def final_month(
+        self, day: date, *, property_code: str | None = None, lease_id: int | None = None
+    ) -> list[Lease]:
+        """Only a lease that actually ran earns final rent. Cancelled drafts also
+        have a termination date, but no activation in the lease history.
+        """
+        month = month_period(day.year, day.month)
+        rows = self._database.query(
+            "SELECT l.* FROM leases l JOIN units u ON u.id = l.unit_id "
+            "JOIN properties p ON p.id = u.property_id "
+            "WHERE l.status = 'terminated' AND l.terminated_on BETWEEN ? AND ? "
+            "AND (? IS NULL OR p.code = ?) AND (? IS NULL OR l.id = ?) "
+            "AND EXISTS (SELECT 1 FROM audit_log a WHERE a.entity = 'lease' "
+            "AND a.entity_id = CAST(l.id AS TEXT) AND a.action = 'lease.active') "
+            "ORDER BY l.code",
+            (
+                month.start.isoformat(),
+                month.end.isoformat(),
+                property_code,
+                property_code,
+                lease_id,
+                lease_id,
             ),
         )
         return [Lease.from_row(row) for row in rows]

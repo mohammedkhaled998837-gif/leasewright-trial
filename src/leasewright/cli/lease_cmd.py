@@ -38,6 +38,7 @@ def render_lease(record: Lease) -> str:
             ("status", record.status.value),
             ("term", f"{record.start_date} to {record.end_date or 'open ended'}"),
             ("base rent", money_column(record.base_rent_cents)),
+            ("tax rate (bp)", str(record.tax_rate_bp) if record.tax_rate_bp is not None else "-"),
             ("billing day", str(record.billing_day)),
             ("proration", record.proration_basis.value),
             ("deposit", money_column(record.deposit_cents)),
@@ -76,6 +77,7 @@ def lease_group() -> None:
 @click.option("--billing-day", default=1, show_default=True, type=click.IntRange(1, 31))
 @click.option("--deposit-cents", default=0, show_default=True, type=int)
 @click.option("--notice-days", default=0, show_default=True, type=int)
+@click.option("--tax-rate-bp", default=None, type=click.IntRange(0, 10_000))
 @pass_app
 def lease_create(
     app: AppContext,
@@ -90,6 +92,7 @@ def lease_create(
     billing_day: int,
     deposit_cents: int,
     notice_days: int,
+    tax_rate_bp: int | None,
 ) -> tuple[int, str]:
     """Create a lease in draft."""
 
@@ -108,6 +111,7 @@ def lease_create(
         billing_day=billing_day,
         deposit_cents=deposit_cents,
         notice_days=notice_days,
+        tax_rate_bp=tax_rate_bp,
     )
     return EXIT_ANSWERED, choose(app.json_mode, record, render_lease(record))
 
@@ -188,6 +192,7 @@ def lease_show(app: AppContext, code: str) -> tuple[int, str]:
 @click.option("--billing-day", default=None, type=click.IntRange(1, 31))
 @click.option("--deposit-cents", default=None, type=int)
 @click.option("--notice-days", default=None, type=int)
+@click.option("--tax-rate-bp", default=None, type=click.IntRange(0, 10_000))
 @pass_app
 def lease_update(
     app: AppContext,
@@ -197,6 +202,7 @@ def lease_update(
     billing_day: int | None,
     deposit_cents: int | None,
     notice_days: int | None,
+    tax_rate_bp: int | None,
 ) -> tuple[int, str]:
     """Update lease terms."""
 
@@ -206,6 +212,7 @@ def lease_update(
         ("billing_day", billing_day),
         ("deposit_cents", deposit_cents),
         ("notice_days", notice_days),
+        ("tax_rate_bp", tax_rate_bp),
     ):
         if value is not None:
             changes[key] = value

@@ -20,6 +20,40 @@ from leasewright.store.leases import LeaseStore
 STAMP = "2026-01-01T09:00:00+02:00"
 
 
+def test_activation_refuses_one_shared_day_but_allows_the_next_day(
+    make_lease: Callable[..., Lease], leases: LeaseStore
+) -> None:
+    first = make_lease(code="OUT", end_date=date(2026, 6, 14))
+    clash = make_lease(code="CLASH", start_date=date(2026, 6, 14))
+    next_day = make_lease(code="IN", start_date=date(2026, 6, 15))
+    leases.set_status(first.id, "active", actor="office", occurred_at=STAMP)
+    with pytest.raises(Conflict, match="OUT"):
+        leases.set_status(clash.id, "active", actor="office", occurred_at=STAMP)
+    assert leases.get(clash.id).status.value == "draft"
+    activated = leases.set_status(next_day.id, "active", actor="office", occurred_at=STAMP)
+    assert activated.status.value == "active"
+
+
+def test_a_terminated_lease_keeps_the_unit_through_its_last_day(
+    make_lease: Callable[..., Lease], leases: LeaseStore
+) -> None:
+    first = make_lease(code="OUT")
+    clash = make_lease(code="CLASH", start_date=date(2026, 3, 10))
+    next_day = make_lease(code="IN", start_date=date(2026, 3, 16))
+    leases.set_status(first.id, "active", actor="office", occurred_at=STAMP)
+    leases.terminate(
+        first.id,
+        terminated_on=date(2026, 3, 15),
+        reason="moved",
+        actor="office",
+        occurred_at=STAMP,
+    )
+    with pytest.raises(Conflict, match="OUT"):
+        leases.set_status(clash.id, "active", actor="office", occurred_at=STAMP)
+    activated = leases.set_status(next_day.id, "active", actor="office", occurred_at=STAMP)
+    assert activated.status.value == "active"
+
+
 def test_two_drafts_on_one_unit_cannot_both_be_activated(
     make_lease: Callable[..., Lease], leases: LeaseStore
 ) -> None:

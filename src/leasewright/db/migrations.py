@@ -26,6 +26,7 @@ from leasewright.db.migration_sql import (
     DEPOSIT_TABLES,
     DUNNING_TABLES,
     GUARANTOR_TABLES,
+    LEASE_TAX_RATE,
     OPERATIONS_TABLES,
     OPTION_TABLES,
     OWNER_DISTRIBUTIONS,
@@ -172,6 +173,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version=22,
         name="money returned to a tenant",
         statements=PAYMENT_REFUNDS,
+    ),
+    Migration(
+        version=23,
+        name="tax rate on a lease",
+        statements=LEASE_TAX_RATE,
     ),
 )
 
