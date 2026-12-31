@@ -143,21 +143,26 @@ def test_the_statement_command_shows_what_the_owner_was_paid(
         ).exit_code
         == 0
     )
-    statement = run_cli(
-        runner,
-        db_path,
-        "report",
-        "owner-statement",
-        "--property",
-        "P1",
-        "--from",
-        "2026-01-01",
-        "--to",
-        "2026-01-31",
-    )
-    assert statement.exit_code == 0, statement.output
-    assert "paid to the owner" in statement.output
-    assert "2750.00" in statement.output
+    # The rent is January's and the money left on 30 December, the suite's day: a January
+    # statement that was already sent keeps its figures, and December's shows the payment.
+    paid = {}
+    for month, last in (("2026-01", "31"), ("2026-12", "31")):
+        statement = run_cli(
+            runner,
+            db_path,
+            "report",
+            "owner-statement",
+            "--property",
+            "P1",
+            "--from",
+            f"{month}-01",
+            "--to",
+            f"{month}-{last}",
+        )
+        assert statement.exit_code == 0, statement.output
+        (line,) = [x for x in statement.output.splitlines() if x.startswith("paid to the owner")]
+        paid[month] = line.split()[-1]
+    assert paid == {"2026-01": "0.00", "2026-12": "2750.00"}
 
 
 def every_command(node: click.Command, prefix: list[str] | None = None) -> list[list[str]]:

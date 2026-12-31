@@ -46,7 +46,7 @@ leasewright --db demo.db --actor trial unit create --property P1 --code A-1 --ar
 leasewright --db demo.db --actor trial party create --code T1 --legal-name "Acme Ltd" --email ops@acme.test
 leasewright --db demo.db --actor trial charge-code create --code RENT --name "Base rent" --kind rent
 leasewright --db demo.db --actor trial charge-code create --code CAM --name "Common area maintenance" --kind cam --taxable
-leasewright --db demo.db --actor trial lease create --code L-1 --property P1 --unit A-1 --tenant T1 --start 2026-01-01 --end 2026-12-31 --base-rent-cents 300000 --deposit-cents 600000
+leasewright --db demo.db --actor trial lease create --code L-1 --property P1 --unit A-1 --tenant T1 --start 2026-01-01 --end 2030-12-31 --base-rent-cents 300000 --deposit-cents 600000
 leasewright --db demo.db --actor trial lease activate L-1
 leasewright --db demo.db --actor trial lease escalation add L-1 --effective 2026-07-01 --kind fixed_percent --percent-bp 300
 leasewright --db demo.db --actor trial lease charge add L-1 --charge-code CAM --amount-cents 25000 --frequency monthly --start 2026-01-01

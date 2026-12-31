@@ -34,7 +34,7 @@ ACTOR = "trial"
 
 
 @pytest.fixture(autouse=True)
-def _desk_day(monkeypatch: pytest.MonkeyPatch) -> None:
+def desk_day(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start the desk's clock on the suite's day; a config with its own ``today`` keeps it."""
 
     def now_date(self: AppConfig) -> date:
