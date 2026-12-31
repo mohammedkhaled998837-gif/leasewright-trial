@@ -72,10 +72,10 @@ class ScheduledGrowthService(AuditedComponent):
             for step in steps
         ]
         found = self._database.query(
-            "SELECT COALESCE(sum(l.base_rent_cents), 0) AS rent FROM leases l "
+            "SELECT COALESCE(sum(l.base_rent_cents), 0) AS rent FROM tenancies l "
             "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-            "WHERE l.status IN ('active', 'holdover') AND (? IS NULL OR p.code = ?)",
-            (property_code, property_code),
+            "WHERE ? BETWEEN l.start_date AND l.through_date AND (? IS NULL OR p.code = ?)",
+            (as_of.isoformat(), property_code, property_code),
         )
         total = GrowthTotal(
             steps=len(rows),

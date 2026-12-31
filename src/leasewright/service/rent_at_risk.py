@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
-from leasewright.service.scorecard import ScorecardRow, ScorecardService
+from leasewright.service.reports import ReportService
+from leasewright.service.scorecard import ScorecardService
 from leasewright.wiring import AuditedComponent
 
 BASIS_POINTS = 10_000
@@ -55,28 +56,22 @@ class RentAtRiskService(AuditedComponent):
         card = ScorecardService(self._database, self._audit).rows(
             as_of=as_of, from_date=as_of, to_date=as_of, property_code=property_code
         )
-        return self._weigh(card)
-
-    def _weigh(self, card: list[ScorecardRow]) -> list[RiskRow]:
-        """One line per tenant, with the rent the roll carries for it."""
-        rent = self._rent_by_tenant()
+        roll = ReportService(self._database, self._audit).rent_roll(
+            as_of=as_of, property_code=property_code
+        )
+        rent: dict[tuple[str, str], int] = {}
+        for item in roll:
+            key = item.tenant, item.property_code
+            rent[key] = rent.get(key, 0) + item.rent_cents
         found = [
             RiskRow(
                 tenant=row.tenant,
-                rent_cents=rent.get(row.tenant, 0),
+                rent_cents=rent.get((row.tenant, row.property_code), 0),
                 concerns=row.concerns,
             )
             for row in card
         ]
         return sorted(found, key=lambda item: (-item.concerns, -item.rent_cents, item.tenant))
-
-    def _rent_by_tenant(self) -> dict[str, Cents]:
-        rows = self._database.query(
-            "SELECT pt.legal_name AS tenant, COALESCE(sum(l.base_rent_cents), 0) AS rent "
-            "FROM leases l JOIN parties pt ON pt.id = l.party_id "
-            "WHERE l.status IN ('active', 'holdover') GROUP BY pt.legal_name"
-        )
-        return {row["tenant"]: int(row["rent"]) for row in rows}
 
     def total(self, rows: list[RiskRow]) -> RiskTotal:
         return RiskTotal(

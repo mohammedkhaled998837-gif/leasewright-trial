@@ -11,18 +11,8 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.vacancy import VACANT_UNITS_SQL
 from leasewright.wiring import AuditedComponent
-
-VACANT_SQL = (
-    "SELECT p.code AS property_code, u.code AS unit_code, u.area_milli_sqm, "
-    "(SELECT max(l.end_date) FROM leases l WHERE l.unit_id = u.id) AS last_end, "
-    "(SELECT l.base_rent_cents FROM leases l WHERE l.unit_id = u.id "
-    " ORDER BY l.start_date DESC LIMIT 1) AS last_rent_cents "
-    "FROM units u JOIN properties p ON p.id = u.property_id "
-    "WHERE NOT EXISTS (SELECT 1 FROM leases l WHERE l.unit_id = u.id "
-    " AND l.status IN ('active', 'holdover')) "
-    "ORDER BY p.code, u.code"
-)
 
 
 @dataclass(frozen=True)
@@ -51,7 +41,7 @@ class VacantSinceService(AuditedComponent):
     """One query over the units with no running lease, with their last letting."""
 
     def rows(self, *, as_of: date) -> tuple[list[VacantRow], VacantTotal]:
-        found = self._database.query(VACANT_SQL)
+        found = self._database.query(VACANT_UNITS_SQL, (as_of.isoformat(), as_of.isoformat()))
         rows = []
         for row in found:
             last_end = date.fromisoformat(str(row["last_end"])) if row["last_end"] else None

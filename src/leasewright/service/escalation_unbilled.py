@@ -12,18 +12,21 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 UNBILLED_SQL = (
     "SELECT l.code AS lease_code, p.code AS property_code, e.effective_date, e.kind, "
     "e.percent_bp, e.amount_cents, l.base_rent_cents, "
-    "(SELECT max(i.issue_date) FROM dated_invoices i WHERE i.lease_id = l.id "
-    " AND NOT i.is_percentage) AS last_invoice "
-    "FROM lease_escalations e JOIN leases l ON l.id = e.lease_id "
+    "(SELECT max(i.issue_date) FROM documents i WHERE i.lease_id = l.id "
+    " AND i.status != 'void' "
+    " AND NOT i.is_percentage AND i.cam_pool_id IS NULL) AS last_invoice "
+    "FROM lease_escalations e JOIN tenancies l ON l.id = e.lease_id "
     "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-    "WHERE e.effective_date <= ? "
-    "AND NOT EXISTS (SELECT 1 FROM dated_invoices i WHERE i.lease_id = l.id "
-    " AND NOT i.is_percentage AND i.period_end >= e.effective_date) "
+    "WHERE e.effective_date BETWEEN l.start_date AND min(?,l.through_date) "
+    "AND NOT EXISTS (SELECT 1 FROM documents i WHERE i.lease_id = l.id "
+    " AND i.status != 'void' "
+    " AND NOT i.is_percentage AND i.cam_pool_id IS NULL AND i.period_end >= e.effective_date) "
     "ORDER BY e.effective_date, p.code, l.code"
 )
 
@@ -56,7 +59,7 @@ class EscalationUnbilledService(AuditedComponent):
     """One query over the past escalations, with no invoice on or after them."""
 
     def rows(self, *, as_of: date) -> tuple[list[UnbilledRow], UnbilledTotal]:
-        found = self._database.query(UNBILLED_SQL, (as_of.isoformat(),))
+        found = movements(self._database, UNBILLED_SQL, (as_of.isoformat(),), through=as_of)
         rows = []
         for row in found:
             effective = date.fromisoformat(str(row["effective_date"]))
@@ -81,7 +84,8 @@ class EscalationUnbilledService(AuditedComponent):
             )
         past = int(
             self._database.scalar(
-                "SELECT count(*) FROM lease_escalations WHERE effective_date <= ?",
+                "SELECT count(*) FROM lease_escalations e JOIN tenancies l ON l.id=e.lease_id "
+                "WHERE e.effective_date BETWEEN l.start_date AND min(?,l.through_date)",
                 (as_of.isoformat(),),
             )
             or 0

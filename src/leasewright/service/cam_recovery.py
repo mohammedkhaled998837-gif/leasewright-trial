@@ -9,7 +9,6 @@ where a pool leaks, and no single report stated them together.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
 
 from leasewright.models.enums import ChargeKind, InvoiceStatus
 from leasewright.money import Cents, apply_ratio, remainder
@@ -18,20 +17,21 @@ from leasewright.store.cam import CamPoolStore
 from leasewright.store.portfolio import PropertyStore
 from leasewright.wiring import AuditedComponent
 
-BILLED_SQL = (
-    "SELECT COALESCE(sum(il.amount_cents), 0) AS billed FROM invoice_lines il "
-    "JOIN documents i ON i.id = il.invoice_id JOIN charge_codes c ON c.id = il.charge_code_id "
-    "WHERE c.kind = ? AND i.status != ? AND i.period_start >= ? AND i.period_end <= ? "
-    "AND i.lease_id IN (SELECT lease_id FROM cam_allocations WHERE pool_id = ?)"
-)
-
-COLLECTED_SQL = (
-    "SELECT COALESCE(sum(a.amount_cents), 0) AS collected FROM matched a "
-    "JOIN invoice_lines il ON il.invoice_id = a.invoice_id "
-    "JOIN documents i ON i.id = il.invoice_id JOIN charge_codes c ON c.id = il.charge_code_id "
-    "WHERE c.kind = ? AND i.status != ? AND i.period_start >= ? AND i.period_end <= ? "
-    "AND i.lease_id IN (SELECT lease_id FROM cam_allocations WHERE pool_id = ?)"
-)
+# A payment settles a whole invoice. Apply its paid fraction once to the
+# pre-tax CAM supply, even when the document includes rent or several CAM lines.
+RECOVERY_SQL = """
+SELECT b.applied_cents, b.total_cents, sum(il.amount_cents) +
+       CASE WHEN i.cam_pool_id IS NULL THEN coalesce((
+           SELECT sum(t.amount_cents) FROM cam_true_ups t
+           WHERE t.invoice_id=i.id AND t.pool_id=? AND t.applied_on <= (SELECT day FROM cutoff)
+       ),0) ELSE 0 END AS billed
+FROM invoice_lines il JOIN documents i ON i.id=il.invoice_id
+JOIN balances b ON i.id=b.invoice_id JOIN charge_codes c ON c.id=il.charge_code_id
+WHERE c.kind=? AND i.status!=? AND (i.cam_pool_id=? OR
+      (i.cam_pool_id IS NULL AND i.period_start>=? AND i.period_end<=?))
+AND i.lease_id IN (SELECT lease_id FROM cam_allocations WHERE pool_id=?)
+GROUP BY i.id
+"""
 
 
 @dataclass(frozen=True)
@@ -82,18 +82,22 @@ class CamRecoveryService(AuditedComponent):
                 continue
             allocations = CamPoolStore(self._database, self._audit).allocations(pool.id)
             allocated = sum(allocation.amount_cents for allocation in allocations)
-            year_start = date(pool.fiscal_year, 1, 1)
-            year_end = date(pool.fiscal_year, 12, 31)
+            period = CamPoolStore(self._database, self._audit).fiscal_period(pool)
             window = (
+                pool.id,
                 ChargeKind.CAM.value,
                 InvoiceStatus.VOID.value,
-                year_start.isoformat(),
-                year_end.isoformat(),
+                pool.id,
+                period.start.isoformat(),
+                period.end.isoformat(),
                 pool.id,
             )
-            billed = int(movements(self._database, BILLED_SQL, window, through=year_end)[0][0] or 0)
-            collected = int(
-                movements(self._database, COLLECTED_SQL, window, through=year_end)[0][0] or 0
+            bills = movements(self._database, RECOVERY_SQL, window, through=period.end)
+            billed = sum(int(bill["billed"]) for bill in bills)
+            collected = sum(
+                apply_ratio(bill["billed"], bill["applied_cents"], bill["total_cents"])
+                for bill in bills
+                if bill["total_cents"] > 0
             )
             found.append(
                 CamRecoveryRow(

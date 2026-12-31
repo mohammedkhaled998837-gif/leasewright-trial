@@ -16,10 +16,11 @@ from leasewright.wiring import AuditedComponent
 
 MARKET_SQL = (
     "SELECT l.code AS lease_code, p.code AS property_code, u.code AS unit_code, "
-    "u.market_rent_cents, l.id AS lease_id, l.start_date, l.end_date, l.base_rent_cents "
-    "FROM leases l JOIN units u ON u.id = l.unit_id "
+    "u.market_rent_cents, l.id AS lease_id, l.start_date, l.last_day AS "
+    "end_date, l.base_rent_cents "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? AND u.market_rent_cents > 0 "
+    "WHERE ? BETWEEN l.start_date AND l.through_date AND u.market_rent_cents > 0 "
     "ORDER BY p.code, u.code, l.code"
 )
 

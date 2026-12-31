@@ -16,11 +16,12 @@ from leasewright.store.deposits import DepositStore
 from leasewright.wiring import AuditedComponent
 
 ENDED_SQL = (
-    "SELECT l.id AS lease_id, l.code AS lease_code, l.status, l.start_date, l.end_date, "
+    "SELECT l.id AS lease_id, l.code AS lease_code, l.status, l.start_date, "
+    "l.last_day AS end_date, "
     "l.terminated_on, pt.legal_name AS tenant, p.code AS property_code "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('expired', 'terminated') AND (? IS NULL OR p.code = ?) "
+    "WHERE l.last_day <= ? AND (? IS NULL OR p.code = ?) "
     "ORDER BY l.code"
 )
 
@@ -53,8 +54,10 @@ class DepositRefundQueueService(AuditedComponent):
         """Every ended lease still holding the tenant's money, longest wait first."""
         deposits = DepositStore(self._database, self._audit)
         found: list[RefundQueueRow] = []
-        for row in self._database.query(ENDED_SQL, (property_code, property_code)):
-            ledger = deposits.ledger(int(row["lease_id"]))
+        for row in self._database.query(
+            ENDED_SQL, (as_of.isoformat(), property_code, property_code)
+        ):
+            ledger = deposits.ledger(int(row["lease_id"]), as_of=as_of)
             balance = ledger.balance_cents
             if balance <= 0:
                 continue

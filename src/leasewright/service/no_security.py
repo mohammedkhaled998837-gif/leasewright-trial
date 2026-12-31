@@ -16,13 +16,14 @@ SECURITY_SQL = (
     "SELECT l.code AS lease_code, p.code AS property_code, pt.legal_name AS tenant, "
     "l.start_date, l.deposit_cents, "
     "COALESCE((SELECT sum(dm.amount_cents) FROM deposit_movements dm "
-    "WHERE dm.lease_id = l.id AND dm.kind = 'held'), 0) "
+    "WHERE dm.lease_id = l.id AND dm.occurred_on <= ? AND dm.kind = 'held'), 0) "
     "- COALESCE((SELECT sum(dm.amount_cents) FROM deposit_movements dm "
-    "WHERE dm.lease_id = l.id AND dm.kind IN ('deduction', 'refund')), 0) AS held_cents "
-    "FROM leases l JOIN units u ON u.id = l.unit_id "
+    "WHERE dm.lease_id = l.id AND dm.occurred_on <= ? AND dm.kind IN "
+    "('deduction', 'refund')), 0) AS held_cents "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
     "ORDER BY p.code, l.code"
 )
 
@@ -55,7 +56,7 @@ class NoSecurityService(AuditedComponent):
     """One query over the running leases and the deposit they promise or hold."""
 
     def rows(self, *, as_of: date) -> tuple[list[NoSecurityRow], NoSecurityTotal]:
-        found = self._database.query(SECURITY_SQL, (as_of.isoformat(),))
+        found = self._database.query(SECURITY_SQL, (as_of.isoformat(),) * 3)
         rows = [
             NoSecurityRow(
                 lease_code=str(row["lease_code"]),

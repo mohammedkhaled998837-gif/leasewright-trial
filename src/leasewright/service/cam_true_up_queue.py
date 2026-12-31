@@ -75,7 +75,7 @@ class CamTrueUpQueueService(AuditedComponent):
                 reconciliation = CamReconciliationService(self._database, self._audit).reconcile(
                     pool.id
                 )
-                billed = sum(row.billed_cents for row in reconciliation.rows)
+                billed = reconciliation.billed_cents + reconciliation.true_up_cents
                 found.append(
                     TrueUpQueueRow(
                         pool_id=pool.id,

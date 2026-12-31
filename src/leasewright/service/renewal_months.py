@@ -21,11 +21,11 @@ from leasewright.wiring import AuditedComponent
 OPEN_RENEWALS_SQL = (
     "SELECT o.*, l.code AS lease_code, pt.legal_name AS tenant, p.code AS property_code "
     "FROM lease_options o "
-    "JOIN leases l ON l.id = o.lease_id "
+    "JOIN tenancies l ON l.id = o.lease_id "
     "JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE o.kind = ? AND o.status = ? AND l.status IN ('active', 'holdover') "
+    "WHERE o.kind = ? AND o.status = ? AND l.through_date >= ? "
     "ORDER BY o.window_end, l.code"
 )
 
@@ -33,7 +33,7 @@ EXERCISED_SQL = (
     "SELECT o.exercised_on, l.code AS lease_code, pt.legal_name AS tenant, "
     "p.code AS property_code, s.code AS successor_code, s.start_date AS successor_start "
     "FROM lease_options o "
-    "JOIN leases l ON l.id = o.lease_id "
+    "JOIN tenancies l ON l.id = o.lease_id "
     "JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
@@ -96,7 +96,8 @@ class RenewalMonthService(AuditedComponent):
             )
         period = month_period(int(chosen[:4]), int(chosen[5:]))
         for row in self._database.query(
-            OPEN_RENEWALS_SQL, (OptionKind.RENEWAL.value, OptionStatus.OPEN.value)
+            OPEN_RENEWALS_SQL,
+            (OptionKind.RENEWAL.value, OptionStatus.OPEN.value, period.start.isoformat()),
         ):
             option = OptionRecord.from_row(row).as_option()
             deadline = option.notice_deadline

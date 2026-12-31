@@ -20,24 +20,30 @@ from leasewright.wiring import AuditedComponent
 
 RUNNING_SQL = (
     "SELECT l.id AS lease_id, l.code AS lease_code, p.code AS property_code, "
-    "pt.legal_name AS tenant, l.start_date, l.end_date, l.base_rent_cents, l.proration_basis "
-    "FROM leases l JOIN units u ON u.id = l.unit_id "
+    "pt.legal_name AS tenant, l.start_date, l.last_day AS end_date, "
+    "l.base_rent_cents, l.proration_basis "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
     "ORDER BY p.code, l.code"
 )
 
-# Abatement credits stay out: they lower a bill without changing the rent the lease states.
+# Manual invoice adjustments carry no charge code. Use their pre-tax amount.
+# Leave explicit credits, abatements and adjustments for other supplies out.
 BILLED_SQL = (
     ", latest AS (SELECT d.lease_id, max(d.period_start) AS period_start FROM documents d "
     "JOIN base i ON i.id = d.id WHERE d.status NOT IN ('draft', 'void') "
-    "AND NOT i.is_percentage AND d.period_start <= (SELECT day FROM cutoff) GROUP BY d.lease_id) "
+    "AND NOT i.is_percentage AND i.cam_pool_id IS NULL AND d.period_start <= "
+    "(SELECT day FROM cutoff) GROUP BY d.lease_id) "
     "SELECT d.lease_id, d.period_start, d.period_end, COALESCE(sum(CASE WHEN c.kind = 'rent' "
-    "AND il.source != 'abatement' THEN il.amount_cents ELSE 0 END), 0) AS billed_cents "
+    "AND il.source != 'abatement' THEN il.amount_cents ELSE 0 END), 0) "
+    "+ coalesce((SELECT sum(a.amount_cents-a.tax_cents) FROM invoice_adjustments a "
+    "WHERE a.invoice_id=d.id AND a.source IS NULL AND a.posted_on <= (SELECT day FROM cutoff)),0) "
+    "AS billed_cents "
     "FROM latest n JOIN documents d ON d.lease_id = n.lease_id "
     "AND d.period_start = n.period_start AND d.status NOT IN ('draft', 'void') "
-    "JOIN base i ON i.id = d.id AND NOT i.is_percentage "
+    "JOIN base i ON i.id = d.id AND NOT i.is_percentage AND i.cam_pool_id IS NULL "
     "JOIN invoice_lines il ON il.invoice_id = d.id "
     "JOIN charge_codes c ON c.id = il.charge_code_id "
     "GROUP BY d.lease_id"

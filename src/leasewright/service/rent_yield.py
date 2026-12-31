@@ -16,10 +16,10 @@ from leasewright.wiring import AuditedComponent
 YIELD_SQL = (
     "SELECT l.code AS lease_code, pt.legal_name AS tenant, p.code AS property_code, "
     "u.code AS unit_code, u.area_milli_sqm, u.market_rent_cents, l.base_rent_cents "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
-    "AND (l.end_date IS NULL OR l.end_date >= ?) AND (? IS NULL OR p.code = ?) "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
+    "AND (? IS NULL OR p.code = ?) "
     "ORDER BY p.code, l.code"
 )
 
@@ -95,9 +95,7 @@ class RentYieldService(AuditedComponent):
     """One query over the running roll, priced per square metre in Python."""
 
     def rows(self, *, as_of: date, property_code: str | None = None) -> list[YieldRow]:
-        found = self._database.query(
-            YIELD_SQL, (as_of.isoformat(), as_of.isoformat(), property_code, property_code)
-        )
+        found = self._database.query(YIELD_SQL, (as_of.isoformat(), property_code, property_code))
         return [
             YieldRow(
                 lease_code=row["lease_code"],

@@ -16,10 +16,10 @@ from leasewright.wiring import AuditedComponent
 OPEN_SQL = (
     "SELECT l.code AS lease_code, p.code AS property_code, pt.legal_name AS tenant, "
     "l.start_date, l.base_rent_cents, l.notice_days "
-    "FROM leases l JOIN units u ON u.id = l.unit_id "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.end_date IS NULL AND l.start_date <= ? "
+    "WHERE ? BETWEEN l.start_date AND l.through_date AND l.end_date IS NULL "
     "ORDER BY p.code, l.code"
 )
 

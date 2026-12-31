@@ -17,13 +17,14 @@ OPEN_SQL = (
     "SELECT l.code AS lease_code, p.code AS property_code, pt.legal_name AS tenant, "
     "l.terminated_on, "
     "COALESCE((SELECT sum(dm.amount_cents) FROM deposit_movements dm "
-    "WHERE dm.lease_id = l.id AND dm.kind = 'held'), 0) "
+    "WHERE dm.lease_id = l.id AND dm.occurred_on <= ? AND dm.kind = 'held'), 0) "
     "- COALESCE((SELECT sum(dm.amount_cents) FROM deposit_movements dm "
-    "WHERE dm.lease_id = l.id AND dm.kind IN ('deduction', 'refund')), 0) AS held_cents "
-    "FROM leases l JOIN units u ON u.id = l.unit_id "
+    "WHERE dm.lease_id = l.id AND dm.occurred_on <= ? AND dm.kind IN "
+    "('deduction', 'refund')), 0) AS held_cents "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status = 'terminated' AND l.terminated_on IS NOT NULL AND l.terminated_on <= ? "
+    "WHERE l.terminated_on IS NOT NULL AND l.terminated_on <= ? "
     "ORDER BY l.terminated_on, l.code"
 )
 
@@ -57,7 +58,7 @@ class OpenDepositService(AuditedComponent):
     """One query over the ended leases and the movements that settle them."""
 
     def rows(self, *, as_of: date) -> tuple[list[OpenDepositRow], OpenDepositTotal]:
-        found = self._database.query(OPEN_SQL, (as_of.isoformat(),))
+        found = self._database.query(OPEN_SQL, (as_of.isoformat(),) * 3)
         rows = [
             OpenDepositRow(
                 lease_code=str(row["lease_code"]),

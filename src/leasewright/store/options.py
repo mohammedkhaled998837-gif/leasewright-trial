@@ -194,11 +194,11 @@ class OptionStore(AuditedComponent):
         """
         rows = self._database.query(
             "SELECT o.*, l.code AS lease_code, pt.legal_name AS tenant "
-            "FROM lease_options o JOIN leases l ON l.id = o.lease_id "
+            "FROM lease_options o JOIN tenancies l ON l.id = o.lease_id "
             "JOIN parties pt ON pt.id = l.party_id "
-            "WHERE o.status = ? AND l.status IN ('active', 'holdover') "
+            "WHERE o.status = ? AND ? <= l.through_date "
             "ORDER BY o.window_end, o.id",
-            (OptionStatus.OPEN.value,),
+            (OptionStatus.OPEN.value, today.isoformat()),
         )
         found: list[tuple[OptionRecord, int]] = []
         for row in rows:

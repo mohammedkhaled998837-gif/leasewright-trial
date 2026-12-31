@@ -20,11 +20,11 @@ from leasewright.wiring import AuditedComponent
 
 
 class DepositStore(AuditedComponent):
-    def ledger(self, lease_id: int) -> Ledger:
+    def ledger(self, lease_id: int, *, as_of: date = date.max) -> Ledger:
         rows = self._database.query(
             "SELECT kind, amount_cents, occurred_on, reason FROM deposit_movements "
-            "WHERE lease_id = ? ORDER BY occurred_on, id",
-            (lease_id,),
+            "WHERE lease_id = ? AND occurred_on <= ? ORDER BY occurred_on, id",
+            (lease_id, as_of.isoformat()),
         )
         return Ledger(
             lease_id=lease_id,
@@ -105,14 +105,18 @@ class DepositStore(AuditedComponent):
             )
         return self.ledger(lease_id)
 
-    def balances(self) -> list[tuple[int, str, int]]:
+    def balances(
+        self, *, as_of: date = date.max, property_code: str | None = None
+    ) -> list[tuple[int, str, int]]:
         """Every lease holding a deposit, with its balance, in one query."""
         rows = self._database.query(
             "SELECT d.lease_id, l.code, "
             "COALESCE(sum(CASE WHEN d.kind = ? THEN d.amount_cents END), 0) "
             "- COALESCE(sum(CASE WHEN d.kind IN (?, ?) THEN d.amount_cents END), 0) AS balance "
             "FROM deposit_movements d JOIN leases l ON l.id = d.lease_id "
+            "JOIN units u ON u.id=l.unit_id JOIN properties p ON p.id=u.property_id "
+            "WHERE d.occurred_on <= ? AND (? IS NULL OR p.code=?) "
             "GROUP BY d.lease_id, l.code ORDER BY l.code",
-            (HELD, DEDUCTION, REFUND),
+            (HELD, DEDUCTION, REFUND, as_of.isoformat(), property_code, property_code),
         )
         return [(row["lease_id"], row["code"], int(row["balance"])) for row in rows]

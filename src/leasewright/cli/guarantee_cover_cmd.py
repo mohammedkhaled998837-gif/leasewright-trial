@@ -42,14 +42,14 @@ def report_guarantee_cover(
                 str(row.uncapped),
                 money_column(row.capped_cents),
                 money_column(row.rent_cents),
-                f"{row.cover_bp / 100:.2f} months",
+                f"{row.cover_bp / 10_000:.2f} months",
             ]
             for row in rows
         ],
     )
     answer = section(
         body,
-        f"the capped guarantees cover {total.cover_bp / 100:.2f} months of the roll, "
+        f"the capped guarantees cover {total.cover_bp / 10_000:.2f} months of the roll, "
         f"{total.uncapped} of them uncapped",
     )
     payload = {"properties": [asdict(row) for row in rows], "total": asdict(total)}

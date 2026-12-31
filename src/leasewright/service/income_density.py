@@ -16,8 +16,9 @@ from leasewright.wiring import AuditedComponent
 
 AREA_SQL = (
     "SELECT p.code AS property_code, COALESCE(sum(u.area_milli_sqm), 0) AS area "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-    "WHERE l.status IN ('active', 'holdover') AND (? IS NULL OR p.code = ?) "
+    "FROM units u JOIN properties p ON p.id = u.property_id "
+    "WHERE EXISTS (SELECT 1 FROM tenancies l WHERE l.unit_id=u.id "
+    "AND l.start_date <= ? AND l.through_date >= ?) AND (? IS NULL OR p.code = ?) "
     "GROUP BY p.code"
 )
 
@@ -47,7 +48,9 @@ class IncomeDensityService(AuditedComponent):
         )
         area = {
             row["property_code"]: int(row["area"])
-            for row in self._database.query(AREA_SQL, (property_code, property_code))
+            for row in self._database.query(
+                AREA_SQL, (end.isoformat(), start.isoformat(), property_code, property_code)
+            )
         }
         found = [
             DensityRow(

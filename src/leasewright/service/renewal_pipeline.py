@@ -22,11 +22,11 @@ from leasewright.wiring import AuditedComponent
 DUE_SQL = (
     "SELECT o.*, l.code AS lease_code, pt.legal_name AS tenant, p.code AS property_code "
     "FROM lease_options o "
-    "JOIN leases l ON l.id = o.lease_id "
+    "JOIN tenancies l ON l.id = o.lease_id "
     "JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE o.status = ? AND l.status IN ('active', 'holdover') "
+    "WHERE o.status = ? AND ? <= l.through_date "
     "ORDER BY o.window_end, o.id"
 )
 
@@ -35,7 +35,7 @@ PIPELINE_SQL = (
     "o.exercised_on, l.end_date, s.code AS successor_code, s.start_date AS successor_start, "
     "s.status AS successor_status "
     "FROM lease_options o "
-    "JOIN leases l ON l.id = o.lease_id "
+    "JOIN tenancies l ON l.id = o.lease_id "
     "JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
@@ -134,7 +134,7 @@ class RenewalPipelineService(AuditedComponent):
         """Open options whose notice deadline falls inside ``within_days``, soonest first."""
         if within_days < 0:
             raise UnusableInput("the horizon must not be negative", field="within_days")
-        rows = self._database.query(DUE_SQL, (OptionStatus.OPEN.value,))
+        rows = self._database.query(DUE_SQL, (OptionStatus.OPEN.value, as_of.isoformat()))
         found: list[DueOptionRow] = []
         for row in rows:
             record = OptionRecord.from_row(row)

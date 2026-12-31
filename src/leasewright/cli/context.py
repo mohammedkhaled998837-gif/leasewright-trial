@@ -19,6 +19,7 @@ from leasewright.errors import UnusableInput
 from leasewright.models.lease import Lease
 from leasewright.store.leases import LeaseStore
 from leasewright.store.periods import PeriodStore, install_guard
+from leasewright.store.unit_transitions import apply_due
 
 ACTOR_ENV_VAR = "LEASEWRIGHT_ACTOR"
 
@@ -88,12 +89,14 @@ def build_context(database_path: str, actor: str, json_mode: bool) -> AppContext
         apply_migrations(database)
         audit = AuditTrail(database)
         install_guard(database, PeriodStore(database, audit), today=config.now_date())
-        return AppContext(
+        app = AppContext(
             config=config,
             database=database,
             audit=audit,
             json_mode=json_mode,
         )
+        apply_due(database, app.stamp())
+        return app
     except BaseException:
         database.close()
         raise

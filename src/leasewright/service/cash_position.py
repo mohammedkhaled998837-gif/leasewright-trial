@@ -33,6 +33,7 @@ class CashPosition:
     undistributed_cents: Cents
     deposits_held_cents: Cents
     arrears_cents: Cents
+    tax_cents: Cents = 0
 
     @property
     def net_billed_cents(self) -> Cents:
@@ -83,4 +84,5 @@ class CashPositionService(AuditedComponent):
             undistributed_cents=statement.undistributed_cents,
             deposits_held_cents=statement.deposits_held_cents,
             arrears_cents=statement.arrears_cents,
+            tax_cents=statement.tax_cents,
         )

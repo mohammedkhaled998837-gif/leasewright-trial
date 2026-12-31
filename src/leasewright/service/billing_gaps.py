@@ -12,21 +12,22 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.calendar_math import month_period
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 RUNNING_SQL = (
     "SELECT l.id AS lease_id, l.code AS lease_code, l.start_date, l.end_date, l.status, "
     "pt.legal_name AS tenant, p.code AS property_code "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
-    "AND (l.end_date IS NULL OR l.end_date >= ?) AND (? IS NULL OR p.code = ?) "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
+    "AND (? IS NULL OR p.code = ?) "
     "ORDER BY p.code, l.code"
 )
 
 INVOICE_SQL = (
-    "SELECT i.lease_id, i.status FROM dated_invoices i WHERE i.period_start = ? "
-    "AND i.status != 'void' AND NOT i.is_percentage"
+    "SELECT i.lease_id, i.status FROM documents i WHERE i.period_start BETWEEN ? AND ? "
+    "AND i.status != 'void' AND NOT i.is_percentage AND i.cam_pool_id IS NULL"
 )
 
 NO_INVOICE = "no invoice"
@@ -56,11 +57,16 @@ class BillingGapService(AuditedComponent):
         """Every running lease with no issued invoice for the month containing ``day``."""
         period = month_period(day.year, day.month)
         raised: dict[int, set[str]] = {}
-        for row in self._database.query(INVOICE_SQL, (period.start.isoformat(),)):
+        for row in movements(
+            self._database,
+            INVOICE_SQL,
+            (period.start.isoformat(), period.end.isoformat()),
+            through=day,
+        ):
             raised.setdefault(int(row["lease_id"]), set()).add(row["status"])
         found: list[BillingGapRow] = []
         for row in self._database.query(
-            RUNNING_SQL, (day.isoformat(), day.isoformat(), property_code, property_code)
+            RUNNING_SQL, (day.isoformat(), property_code, property_code)
         ):
             statuses = raised.get(int(row["lease_id"]), set())
             if "issued" in statuses or "part_paid" in statuses or "paid" in statuses:

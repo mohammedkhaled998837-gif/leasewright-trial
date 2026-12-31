@@ -37,11 +37,9 @@ def report_correction_rate(
     rate = service.build(start=start.date(), end=end.date())
     if csv_path is not None:
         return write_sheet_answer(app, csv_path, correction_rate_csv([rate]), unit="rows")
-    answer = (
-        f"invoices issued   {rate.invoices}\n"
-        f"corrections made  {rate.corrections}\n"
-        f"one invoice in {max(1, rate.invoices // max(rate.corrections, 1))} was corrected"
-    )
+    answer = f"invoices issued   {rate.invoices}\ncorrections made  {rate.corrections}"
+    if rate.invoices:
+        answer += f"\ncorrections per 100 invoices  {rate.rate_bp / 100:.2f}"
     return EXIT_ANSWERED, choose(app.json_mode, asdict(rate), answer)
 
 

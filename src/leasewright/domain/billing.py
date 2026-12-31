@@ -72,6 +72,7 @@ class InvoiceDraft:
     tax_cents: Cents
     total_cents: Cents
     tax_rate_bp: int | None = None
+    cam_pool_id: int | None = None
 
     @property
     def is_percentage(self) -> bool:
@@ -103,6 +104,7 @@ def rent_lines(
     period: Period,
     basis: ProrationBasis,
     charge_code_id: int,
+    taxable: bool = False,
     mode: RoundingMode = RoundingMode.HALF_UP,
 ) -> list[BillingLine]:
     """Rent for a period, split at escalations and prorated per month chunk.
@@ -131,7 +133,7 @@ def rent_lines(
             description="Base rent",
             period=chunk,
             amount_cents=amount,
-            taxable=False,
+            taxable=taxable,
             source=RENT_SOURCE,
             monthly_cents=_step_amount,
         )
@@ -279,10 +281,26 @@ def assemble_invoice(
     )
 
 
+def separate_bill_rate(lease: Lease, *, typed: int | None, default: int) -> int:
+    """The rate for a bill outside the monthly run: typed, then the lease's, then the default."""
+    if typed is not None:
+        return typed
+    return default if lease.tax_rate_bp is None else lease.tax_rate_bp
+
+
+def untaxed_note(draft: InvoiceDraft) -> str:
+    """What to add to a bill's note when its charge is taxable and no rate was known."""
+    if draft.tax_rate_bp or not any(line.taxable for line in draft.lines):
+        return ""
+    return "; no tax on it, because no rate is known: void it and give --tax-rate-bp"
+
+
 def billing_period(lease: Lease, day: date) -> Period:
     """The month period an invoice for ``day`` covers, clipped to the lease term."""
     month = month_period(day.year, day.month)
-    if lease.status is LeaseStatus.TERMINATED:
+    if lease.status is LeaseStatus.TERMINATED and (
+        lease.terminated_on is None or lease.terminated_on <= month.end
+    ):
         last = lease.terminated_on
         if last is None or not month.start <= last <= month.end:
             raise RuleViolation(f"lease {lease.code} is terminated", lease_code=lease.code)
@@ -291,6 +309,8 @@ def billing_period(lease: Lease, day: date) -> Period:
         raise RuleViolation(
             f"lease {lease.code} starts on {lease.start_date}", lease_code=lease.code
         )
+    if lease.status is LeaseStatus.HOLDOVER:
+        return Period(max(month.start, lease.start_date), month.end)
     if lease.end_date is not None and day > lease.end_date:
         raise RuleViolation(f"lease {lease.code} ended on {lease.end_date}", lease_code=lease.code)
     start = max(month.start, lease.start_date)

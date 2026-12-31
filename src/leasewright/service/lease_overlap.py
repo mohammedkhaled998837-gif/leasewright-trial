@@ -13,19 +13,16 @@ from datetime import date
 from leasewright.money import Cents
 from leasewright.wiring import AuditedComponent
 
-OPEN_END = "9999-12-31"
-
 OVERLAP_SQL = (
     "SELECT a.code AS first_code, b.code AS second_code, p.code AS property_code, "
     "u.code AS unit_code, a.start_date AS first_start, "
-    "coalesce(a.end_date, ?) AS first_end, b.start_date AS second_start, "
-    "coalesce(b.end_date, ?) AS second_end, a.base_rent_cents + b.base_rent_cents AS rent_cents, "
-    "(julianday(min(coalesce(a.end_date, ?), coalesce(b.end_date, ?))) "
+    "a.through_date AS first_end, b.start_date AS second_start, "
+    "b.through_date AS second_end, a.base_rent_cents + b.base_rent_cents AS rent_cents, "
+    "(julianday(min(a.through_date, b.through_date)) "
     " - julianday(max(a.start_date, b.start_date)) + 1) AS overlap_days "
-    "FROM leases a JOIN leases b ON a.unit_id = b.unit_id AND a.id < b.id "
+    "FROM tenancies a JOIN tenancies b ON a.unit_id = b.unit_id AND a.id < b.id "
     "JOIN units u ON u.id = a.unit_id JOIN properties p ON p.id = u.property_id "
-    "WHERE a.status IN ('active', 'holdover') AND b.status IN ('active', 'holdover') "
-    "AND a.start_date <= coalesce(b.end_date, ?) AND b.start_date <= coalesce(a.end_date, ?) "
+    "WHERE a.start_date <= b.through_date AND b.start_date <= a.through_date "
     "ORDER BY p.code, u.code, a.code"
 )
 
@@ -60,9 +57,7 @@ class LeaseOverlapService(AuditedComponent):
     """One self join over the running leases, paired on the unit."""
 
     def rows(self) -> tuple[list[OverlapRow], OverlapTotal]:
-        found = self._database.query(
-            OVERLAP_SQL, (OPEN_END, OPEN_END, OPEN_END, OPEN_END, OPEN_END, OPEN_END)
-        )
+        found = self._database.query(OVERLAP_SQL)
         rows = [
             OverlapRow(
                 first_code=str(row["first_code"]),

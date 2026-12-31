@@ -22,10 +22,11 @@ UNITS_SQL = (
 
 LET_SQL = (
     "SELECT count(DISTINCT u.id) AS let_units, "
-    "COALESCE(sum(DISTINCT u.area_milli_sqm), 0) AS let_area "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
-    "AND (l.end_date IS NULL OR l.end_date >= ?) AND (? IS NULL OR p.code = ?)"
+    "COALESCE(sum(u.area_milli_sqm), 0) AS let_area "
+    "FROM units u JOIN properties p ON p.id = u.property_id "
+    "WHERE u.id IN (SELECT l.unit_id FROM tenancies l WHERE ? BETWEEN "
+    "l.start_date AND l.through_date) "
+    "AND (? IS NULL OR p.code = ?)"
 )
 
 MONTHS_IN_YEAR = 12
@@ -59,7 +60,7 @@ class OccupancyTrendService(AuditedComponent):
             units = self._database.query_one(UNITS_SQL, (property_code, property_code))
             let = self._database.query_one(
                 LET_SQL,
-                (end.isoformat(), end.isoformat(), property_code, property_code),
+                (end.isoformat(), property_code, property_code),
             )
             total_units = int(units["units"]) if units is not None else 0
             total_area = int(units["area"]) if units is not None else 0

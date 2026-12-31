@@ -212,6 +212,8 @@ class PeriodTax:
 
 
 def _period_of(month: str, months_per_period: int) -> str:
+    if months_per_period == 1:
+        return month
     year, number = month.split("-")
     if months_per_period == MONTHS_IN_YEAR:
         return year

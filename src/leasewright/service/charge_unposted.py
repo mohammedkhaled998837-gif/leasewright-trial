@@ -11,20 +11,21 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 UNPOSTED_SQL = (
     "SELECT l.code AS lease_code, p.code AS property_code, cc.code AS charge_code, "
     "lc.amount_cents, lc.frequency, lc.start_date, "
-    "(SELECT count(*) FROM invoice_lines il JOIN invoices i ON i.id = il.invoice_id "
+    "(SELECT count(*) FROM invoice_lines il JOIN documents i ON i.id = il.invoice_id "
     "WHERE i.lease_id = l.id AND il.charge_code_id = lc.charge_code_id "
-    "AND il.period_end >= ?) AS lines_in_window "
+    "AND i.status!='void' AND i.cam_pool_id IS NULL AND il.period_end >= ?) AS lines_in_window "
     "FROM lease_charges lc "
-    "JOIN leases l ON l.id = lc.lease_id "
+    "JOIN tenancies l ON l.id = lc.lease_id "
     "JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
     "JOIN charge_codes cc ON cc.id = lc.charge_code_id "
-    "WHERE l.status IN ('active', 'holdover') AND lc.start_date <= ? "
+    "WHERE ? BETWEEN l.start_date AND l.through_date AND lc.start_date <= ? "
     "AND (lc.end_date IS NULL OR lc.end_date >= ?) "
     "ORDER BY p.code, l.code, cc.code"
 )
@@ -64,8 +65,11 @@ class UnpostedChargeService(AuditedComponent):
         self, *, as_of: date, days: int = 90, property_code: str | None = None
     ) -> tuple[list[UnpostedChargeRow], UnpostedChargeTotal]:
         start = as_of - timedelta(days=days - 1)
-        found = self._database.query(
-            UNPOSTED_SQL, (start.isoformat(), as_of.isoformat(), start.isoformat())
+        found = movements(
+            self._database,
+            UNPOSTED_SQL,
+            through=as_of,
+            parameters=(start.isoformat(), as_of.isoformat(), as_of.isoformat(), start.isoformat()),
         )
         rows = [
             UnpostedChargeRow(

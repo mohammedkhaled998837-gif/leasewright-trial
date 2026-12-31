@@ -229,7 +229,7 @@ class PercentageRentStore(AuditedComponent):
         value = self._database.scalar(
             "SELECT COALESCE(sum(COALESCE((SELECT sum(l.amount_cents) FROM invoice_lines l "
             "WHERE l.invoice_id = i.id AND l.source = ?), 0) "
-            "+ COALESCE((SELECT sum(a.amount_cents) FROM invoice_adjustments a "
+            "+ COALESCE((SELECT sum(a.amount_cents-a.tax_cents) FROM invoice_adjustments a "
             "WHERE a.invoice_id = i.id AND a.source = ? AND a.posted_on <= ?), 0)), 0) "
             "FROM dated_invoices i WHERE i.lease_id = ? AND i.is_percentage "
             "AND i.period_start >= ? AND i.period_end <= ? AND i.posting_day <= ? "

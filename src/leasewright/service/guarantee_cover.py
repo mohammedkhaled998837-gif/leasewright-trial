@@ -18,10 +18,10 @@ BASIS_POINTS = 10_000
 
 GUARANTEE_SQL = (
     "SELECT p.code AS property_code, g.cap_cents, g.expires_on, l.base_rent_cents "
-    "FROM lease_guarantors g JOIN leases l ON l.id = g.lease_id "
+    "FROM lease_guarantors g JOIN tenancies l ON l.id = g.lease_id "
     "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
-    "AND (l.end_date IS NULL OR l.end_date >= ?) AND (? IS NULL OR p.code = ?) "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
+    "AND (g.expires_on IS NULL OR g.expires_on >= ?) AND (? IS NULL OR p.code = ?) "
     "ORDER BY p.code, l.code"
 )
 

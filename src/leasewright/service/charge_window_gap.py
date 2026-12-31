@@ -15,10 +15,10 @@ from leasewright.wiring import AuditedComponent
 WINDOWS_SQL = (
     "SELECT l.code AS lease_code, p.code AS property_code, cc.code AS charge_code, "
     "lc.start_date, lc.end_date "
-    "FROM lease_charges lc JOIN leases l ON l.id = lc.lease_id "
+    "FROM lease_charges lc JOIN tenancies l ON l.id = lc.lease_id "
     "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN charge_codes cc ON cc.id = lc.charge_code_id "
-    "WHERE l.status IN ('active', 'holdover') "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
     "ORDER BY l.code, cc.code, lc.start_date"
 )
 
@@ -51,7 +51,7 @@ class ChargeWindowGapService(AuditedComponent):
     """One query over every charge window, then the holes between them."""
 
     def rows(self, *, as_of: date) -> tuple[list[ChargeGapRow], ChargeGapTotal]:
-        found = self._database.query(WINDOWS_SQL)
+        found = self._database.query(WINDOWS_SQL, (as_of.isoformat(),))
         windows = [
             (
                 str(row["lease_code"]),

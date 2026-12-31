@@ -26,10 +26,10 @@ from leasewright.store.base import (
     require_row,
 )
 from leasewright.store.sql_safety import checked_column
+from leasewright.store.unit_transitions import schedule
 from leasewright.wiring import AuditedComponent
 
 LEASE_ORDER_COLUMNS = ("code", "start_date", "base_rent_cents")
-OPEN_STATUSES = (LeaseStatus.ACTIVE.value, LeaseStatus.HOLDOVER.value)
 
 
 def _tax_rate(value: object) -> int:
@@ -135,21 +135,9 @@ class LeaseStore(AuditedComponent):
         the unit through its last day and is billed for it, so that day counts too.
         """
         rows = self._database.query(
-            "SELECT code, start_date, end_date FROM leases "
-            "WHERE unit_id = ? AND id IS NOT ? "
-            "AND ((status IN (?, ?) AND (end_date IS NULL OR end_date >= ?)) "
-            "OR (status = ? AND terminated_on >= ?)) AND (start_date <= ? OR ? IS NULL)",
-            (
-                unit_id,
-                exclude_lease_id,
-                OPEN_STATUSES[0],
-                OPEN_STATUSES[1],
-                start_date.isoformat(),
-                LeaseStatus.TERMINATED.value,
-                start_date.isoformat(),
-                "9999-12-31" if end_date is None else end_date.isoformat(),
-                None if end_date is None else end_date.isoformat(),
-            ),
+            "SELECT code, start_date FROM tenancies WHERE unit_id=? AND id IS NOT ? "
+            "AND through_date >= ? AND start_date <= ?",
+            (unit_id, exclude_lease_id, start_date.isoformat(), (end_date or date.max).isoformat()),
         )
         if rows:
             clash = rows[0]
@@ -196,7 +184,8 @@ class LeaseStore(AuditedComponent):
                 if new_end is not None:
                     billed_beyond = self._database.query_one(
                         "SELECT number, period_end FROM dated_invoices WHERE lease_id = ? "
-                        "AND NOT is_percentage AND status != ? AND period_end > ? "
+                        "AND NOT is_percentage AND cam_pool_id IS NULL AND "
+                        "status != ? AND period_end > ? "
                         "ORDER BY period_end DESC LIMIT 1",
                         (lease_id, InvoiceStatus.VOID.value, new_end.isoformat()),
                     )
@@ -277,15 +266,17 @@ class LeaseStore(AuditedComponent):
                     lease.end_date,
                     exclude_lease_id=lease.id,
                 )
-                self._database.execute(
-                    "UPDATE units SET status = 'occupied', updated_at = ? "
-                    "WHERE id = ? AND status = 'vacant'",
-                    (occurred_at, lease.unit_id),
-                )
             self._database.execute(
                 "UPDATE leases SET status = ?, updated_at = ? WHERE id = ?",
                 (target.value, occurred_at, lease_id),
             )
+            if target in {LeaseStatus.ACTIVE, LeaseStatus.HOLDOVER, LeaseStatus.EXPIRED}:
+                effective = (
+                    lease.start_date.isoformat()
+                    if target is LeaseStatus.ACTIVE
+                    else occurred_at[:10]
+                )
+                schedule(self._database, lease.unit_id, effective, occurred_at)
             self._audit.record(
                 actor=actor,
                 action=f"lease.{target.value}",
@@ -358,6 +349,7 @@ class LeaseStore(AuditedComponent):
                     lease_id,
                 ),
             )
+            schedule(self._database, lease.unit_id, terminated_on.isoformat(), occurred_at)
             InvoiceService(self._database, self._audit).correct_termination(
                 lease, terminated_on, actor=actor, occurred_at=occurred_at
             )
@@ -393,6 +385,7 @@ class LeaseStore(AuditedComponent):
                     occurred_at=occurred_at,
                     details={"end_date": lease.end_date.isoformat() if lease.end_date else None},
                 )
+                schedule(self._database, lease.unit_id, today.isoformat(), occurred_at)
                 expired.append(self.get(lease.id))
         return expired
 
@@ -439,9 +432,9 @@ class LeaseStore(AuditedComponent):
         """
         month = month_period(day.year, day.month)
         rows = self._database.query(
-            "SELECT l.* FROM leases l JOIN units u ON u.id = l.unit_id "
+            "SELECT l.* FROM tenancies l JOIN units u ON u.id = l.unit_id "
             "JOIN properties p ON p.id = u.property_id "
-            "WHERE l.status = 'terminated' AND l.terminated_on BETWEEN ? AND ? "
+            "WHERE l.terminated_on BETWEEN ? AND ? "
             "AND (? IS NULL OR p.code = ?) AND (? IS NULL OR l.id = ?) "
             "AND EXISTS (SELECT 1 FROM audit_log a WHERE a.entity = 'lease' "
             "AND a.entity_id = CAST(l.id AS TEXT) AND a.action = 'lease.active') "
@@ -458,30 +451,12 @@ class LeaseStore(AuditedComponent):
         return [Lease.from_row(row) for row in rows]
 
     def active_on(self, day: date, property_code: str | None = None) -> list[Lease]:
-        """Leases whose term covers ``day`` and whose status says they are running.
-
-        ``property_code`` narrows the run to one property, which is how a month is billed when one
-        property's roll is not ready yet: billing the whole portfolio to get the others out would
-        mean voiding and reissuing, so the run has to be able to stop at a property boundary.
-        """
-        if property_code is None:
-            rows = self._database.query(
-                "SELECT * FROM leases WHERE status IN (?, ?) AND start_date <= ? "
-                "AND (end_date IS NULL OR end_date >= ?) ORDER BY code",
-                (OPEN_STATUSES[0], OPEN_STATUSES[1], day.isoformat(), day.isoformat()),
-            )
-            return [Lease.from_row(row) for row in rows]
+        """All tenancies covering the date, including leases which have since ended."""
         rows = self._database.query(
-            "SELECT l.* FROM leases l JOIN units u ON u.id = l.unit_id "
+            "SELECT l.* FROM tenancies l JOIN units u ON u.id = l.unit_id "
             "JOIN properties p ON p.id = u.property_id "
-            "WHERE l.status IN (?, ?) AND l.start_date <= ? "
-            "AND (l.end_date IS NULL OR l.end_date >= ?) AND p.code = ? ORDER BY l.code",
-            (
-                OPEN_STATUSES[0],
-                OPEN_STATUSES[1],
-                day.isoformat(),
-                day.isoformat(),
-                property_code,
-            ),
+            "WHERE ? BETWEEN l.start_date AND l.through_date "
+            "AND (? IS NULL OR p.code = ?) ORDER BY l.code",
+            (day.isoformat(), property_code, property_code),
         )
         return [Lease.from_row(row) for row in rows]

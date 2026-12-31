@@ -18,6 +18,7 @@ from leasewright.errors import Conflict, RuleViolation
 from leasewright.metrics import INVOICES_GENERATED, Counters
 from leasewright.models.enums import InvoiceStatus
 from leasewright.models.money_docs import Invoice
+from leasewright.money import apply_ratio
 from leasewright.service.movements import movements
 from leasewright.store.invoice_records import InvoiceRecords
 from leasewright.store.leases import LeaseStore
@@ -30,6 +31,17 @@ from leasewright.store.periods import PeriodStore, posting_date
 def _late_fee_reason(today: date) -> str:
     """The reason a late fee carries, which is also its once-per-day key."""
     return f"late fee on {today.isoformat()}"
+
+
+def _period_key(draft: InvoiceDraft) -> tuple[int, str, str, bool, int | None]:
+    """The live bill and the void it replaces must cover the same supply."""
+    return (
+        draft.lease_id,
+        draft.period.start.isoformat(),
+        draft.period.end.isoformat(),
+        draft.is_percentage,
+        draft.cam_pool_id,
+    )
 
 
 class InvoiceStore(InvoiceRecords):
@@ -50,13 +62,8 @@ class InvoiceStore(InvoiceRecords):
         """A full month billed before termination also covers its shortened period."""
         row = self._database.query_one(
             "SELECT number FROM dated_invoices WHERE lease_id = ? AND period_start = ? "
-            "AND period_end >= ? AND status != 'void' AND is_percentage = ?",
-            (
-                draft.lease_id,
-                draft.period.start.isoformat(),
-                draft.period.end.isoformat(),
-                draft.is_percentage,
-            ),
+            "AND period_end >= ? AND status != 'void' AND is_percentage = ? AND cam_pool_id IS ?",
+            _period_key(draft),
         )
         return None if row is None else str(row["number"])
 
@@ -73,14 +80,9 @@ class InvoiceStore(InvoiceRecords):
                 )
             prior = self._database.query_one(
                 "SELECT number FROM dated_invoices WHERE lease_id=? AND period_start=? "
-                "AND period_end>=? AND status='void' AND is_percentage=? "
+                "AND period_end>=? AND status='void' AND is_percentage=? AND cam_pool_id IS ? "
                 "ORDER BY id DESC LIMIT 1",
-                (
-                    draft.lease_id,
-                    draft.period.start.isoformat(),
-                    draft.period.end.isoformat(),
-                    draft.is_percentage,
-                ),
+                _period_key(draft),
             )
             replaces = prior["number"] if prior else None
             if prior:
@@ -91,8 +93,9 @@ class InvoiceStore(InvoiceRecords):
             PeriodStore(self._database, self._audit).assert_open(posting_day, what="billing lease")
             invoice_id = self._database.insert(
                 "INSERT INTO invoices (number, lease_id, period_start, period_end, issue_date, "
-                "due_date, status, subtotal_cents, tax_cents, total_cents, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "due_date, status, subtotal_cents, tax_cents, total_cents, "
+                "created_at, updated_at, cam_pool_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     draft.number,
                     draft.lease_id,
@@ -106,6 +109,7 @@ class InvoiceStore(InvoiceRecords):
                     draft.total_cents,
                     occurred_at,
                     occurred_at,
+                    draft.cam_pool_id,
                 ),
             )
             self._database.insert(
@@ -176,6 +180,16 @@ class InvoiceStore(InvoiceRecords):
                     f"invoice {invoice.number} carries payments and cannot be voided",
                     number=invoice.number,
                     applied_cents=self.applied(invoice_id),
+                )
+            if target is InvoiceStatus.VOID and self._database.scalar(
+                "SELECT 1 FROM cam_true_ups t JOIN cam_pools p ON p.id=t.pool_id "
+                "WHERE t.invoice_id=? AND p.status='closed' LIMIT 1",
+                (invoice_id,),
+            ):
+                raise RuleViolation(
+                    f"invoice {invoice.number} settles a CAM pool that is closed, so nothing could "
+                    "bill that share again; correct it with invoice adjust or invoice credit-note",
+                    number=invoice.number,
                 )
             if target is InvoiceStatus.VOID and any(
                 w["reversed_on"] is None for w in self.write_offs(invoice_id)
@@ -292,6 +306,53 @@ class InvoiceStore(InvoiceRecords):
             )
         return self.get(invoice_id)
 
+    def issue_rate(self, invoice: Invoice, taxable: int) -> int:
+        """Use the issue-time override even when a batch used a different lease rate."""
+        for entry in self._audit.history("invoice", invoice.id):
+            if entry.action == "invoice.create" and entry.details.get("tax_rate_bp") is not None:
+                return int(entry.details["tax_rate_bp"])
+        # Old bills stored only the taxable lines and the rounded tax.
+        if taxable <= 0:
+            return 0
+        return apply_ratio(invoice.tax_cents, 10_000, taxable)
+
+    def adjust_supply(
+        self,
+        invoice_id: int,
+        *,
+        amount_cents: int,
+        taxable: bool,
+        source: str,
+        reason: str,
+        actor: str,
+        occurred_at: str,
+    ) -> Invoice:
+        """Correct a known pre-tax charge at its issue rate, rounding the new base once."""
+        invoice = self.get(invoice_id)
+        original = sum(line.amount_cents for line in self.lines(invoice_id) if line.taxable)
+        delta = amount_cents if taxable else 0
+        tax = 0
+        if delta:
+            rate = self.issue_rate(invoice, original)
+            base = original + int(
+                self._database.scalar(
+                    "SELECT sum(taxable_cents) FROM invoice_adjustments WHERE invoice_id=?",
+                    (invoice_id,),
+                )
+                or 0
+            )
+            tax = apply_ratio(base + delta, rate, 10_000) - apply_ratio(base, rate, 10_000)
+        return self.adjust(
+            invoice_id,
+            amount_cents=amount_cents + tax,
+            taxable_cents=delta,
+            tax_cents=tax,
+            reason=reason,
+            source=source,
+            actor=actor,
+            occurred_at=occurred_at,
+        )
+
     def _credit_split(self, invoice: Invoice, amount_cents: int) -> CreditSplit:
         """What a credit on this invoice takes back, at the rate it charged at issue."""
         if amount_cents >= 0:
@@ -303,7 +364,8 @@ class InvoiceStore(InvoiceRecords):
         )
         credited = self._database.query_one(
             "SELECT sum(tax_cents),sum(taxable_cents),"
-            "sum(CASE WHEN source IS NULL THEN -amount_cents ELSE 0 END) "
+            "sum(CASE WHEN source IS NULL OR source='credit_note' "
+            "THEN -amount_cents ELSE 0 END) "
             "FROM invoice_adjustments WHERE invoice_id = ? AND amount_cents<0",
             (invoice.id,),
         )

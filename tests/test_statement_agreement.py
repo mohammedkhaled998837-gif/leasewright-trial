@@ -113,13 +113,15 @@ OWNER = "owner-statement --property P1"
 class Book:
     """A clerk running the commands on a chosen business day."""
 
-    def __init__(self, path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def __init__(self, path: Path, monkeypatch: pytest.MonkeyPatch, *, seed: bool = True) -> None:
         self.path = path
         self.day = "2026-01-05"
         self.time = "10:00:00+02:00"
         self.runner = CliRunner()
         monkeypatch.setattr(AppContext, "stamp", lambda _: f"{self.day}T{self.time}")
         monkeypatch.setattr(AppConfig, "now_date", lambda _: date.fromisoformat(self.day))
+        if not seed:
+            return
         self.run(
             "property create --code P1 --name N --street Main --city S "
             "--country-code EG --timezone Africa/Cairo"

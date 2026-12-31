@@ -28,6 +28,14 @@ LEASE_REQUIRED_OPTION = click.option("--lease", "lease_code", required=True)
 
 AMOUNT_CENTS_OPTION = click.option("--amount-cents", required=True, type=int)
 
+# A bill raised outside the monthly run takes its rate the way the monthly run does.
+SEPARATE_BILL_TAX_OPTION = click.option(
+    "--tax-rate-bp",
+    default=None,
+    type=click.IntRange(0, 10_000),
+    help="For a new bill. Defaults to the lease's rate, then $LEASEWRIGHT_TAX_RATE_BP, then zero.",
+)
+
 REASON_OPTION = click.option("--reason", required=True)
 
 CODE_REQUIRED_OPTION = click.option("--code", required=True)

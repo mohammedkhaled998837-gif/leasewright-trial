@@ -67,8 +67,9 @@ class DepositShortfallService(AuditedComponent):
         rents = {
             row["lease_code"]: int(row["base_rent_cents"])
             for row in self._database.query(
-                "SELECT l.code AS lease_code, l.base_rent_cents FROM leases l "
-                "WHERE l.status IN ('active', 'holdover')"
+                "SELECT l.code AS lease_code, l.base_rent_cents FROM tenancies l "
+                "WHERE ? BETWEEN l.start_date AND l.through_date",
+                (as_of.isoformat(),),
             )
         }
         rows = [

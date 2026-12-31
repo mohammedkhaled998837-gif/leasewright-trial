@@ -19,17 +19,18 @@ BASIS_POINTS = 10_000
 ABATEMENT_SQL = (
     "SELECT l.code AS lease_code, pt.legal_name AS tenant, p.code AS property_code, "
     "a.start_date, a.end_date, a.percent_bp, l.base_rent_cents "
-    "FROM rent_abatements a JOIN leases l ON l.id = a.lease_id "
+    "FROM rent_abatements a JOIN tenancies l ON l.id = a.lease_id "
     "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE a.start_date <= ? AND a.end_date >= ? AND (? IS NULL OR p.code = ?) "
+    "WHERE ? BETWEEN l.start_date AND l.through_date AND a.start_date <= ? AND "
+    "a.end_date >= ? AND (? IS NULL OR p.code = ?) "
     "ORDER BY a.start_date, l.code"
 )
 
 RENT_SQL = (
-    "SELECT COALESCE(sum(l.base_rent_cents), 0) AS rent FROM leases l "
+    "SELECT COALESCE(sum(l.base_rent_cents), 0) AS rent FROM tenancies l "
     "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-    "WHERE l.status IN ('active', 'holdover') AND (? IS NULL OR p.code = ?)"
+    "WHERE ? BETWEEN l.start_date AND l.through_date AND (? IS NULL OR p.code = ?)"
 )
 
 
@@ -83,7 +84,7 @@ class RentFreeValueService(AuditedComponent):
         self, *, as_of: date, property_code: str | None = None
     ) -> tuple[list[FreeValueRow], FreeValueTotal]:
         day = as_of.isoformat()
-        found = self._database.query(ABATEMENT_SQL, (day, day, property_code, property_code))
+        found = self._database.query(ABATEMENT_SQL, (day, day, day, property_code, property_code))
         rows = [
             FreeValueRow(
                 lease_code=row["lease_code"],
@@ -96,7 +97,7 @@ class RentFreeValueService(AuditedComponent):
             )
             for row in found
         ]
-        rent = self._database.query(RENT_SQL, (property_code, property_code))
+        rent = self._database.query(RENT_SQL, (day, property_code, property_code))
         total = FreeValueTotal(
             windows=len(rows),
             given_cents=sum(row.given_cents for row in rows),

@@ -36,7 +36,7 @@ def report_deposit_runway(
     answer = section(
         f"deposits held   {money_column(runway.held_cents)}",
         f"monthly rent    {money_column(runway.rent_cents)}",
-        f"the deposits cover {runway.months_bp / 100:.2f} months of the roll",
+        f"the deposits cover {runway.months_bp / 10_000:.2f} months of the roll",
     )
     return EXIT_ANSWERED, choose(app.json_mode, asdict(runway), answer)
 

@@ -19,11 +19,11 @@ COMPARE_SQL = (
     "lc.frequency, (SELECT il.amount_cents FROM invoice_lines il "
     "JOIN documents i ON i.id = il.invoice_id "
     "WHERE i.lease_id = l.id AND il.charge_code_id = lc.charge_code_id "
-    "AND i.status != 'void' AND il.period_end <= ? "
+    "AND i.status != 'void' AND i.cam_pool_id IS NULL AND il.period_end <= ? "
     "ORDER BY il.period_end DESC, il.id DESC LIMIT 1) AS line_cents "
-    "FROM lease_charges lc JOIN leases l ON l.id = lc.lease_id "
+    "FROM lease_charges lc JOIN tenancies l ON l.id = lc.lease_id "
     "JOIN charge_codes cc ON cc.id = lc.charge_code_id "
-    "WHERE l.status IN ('active', 'holdover') AND lc.start_date <= ? "
+    "WHERE ? BETWEEN l.start_date AND l.through_date AND lc.start_date <= ? "
     "AND (lc.end_date IS NULL OR lc.end_date >= ?) "
     "ORDER BY l.code, cc.code"
 )
@@ -66,7 +66,7 @@ class ChargeLineService(AuditedComponent):
 
     def rows(self, *, as_of: date) -> tuple[list[ChargeLineRow], ChargeLineTotal]:
         day = as_of.isoformat()
-        found = movements(self._database, COMPARE_SQL, (day, day, day), through=as_of)
+        found = movements(self._database, COMPARE_SQL, (day, day, day, day), through=as_of)
         rows = [
             ChargeLineRow(
                 lease_code=str(row["lease_code"]),

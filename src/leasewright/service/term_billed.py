@@ -17,10 +17,11 @@ TERM_SQL = (
     "SELECT l.code AS lease_code, p.code AS property_code, l.start_date, l.end_date, "
     "min(i.period_start) AS first_billed, max(i.period_end) AS last_billed, "
     "count(i.id) AS invoices "
-    "FROM leases l JOIN units u ON u.id = l.unit_id "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "LEFT JOIN documents i ON i.lease_id = l.id AND i.status != 'void' "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
+    "LEFT JOIN documents i ON i.lease_id = l.id AND i.status != 'void' AND "
+    "i.cam_pool_id IS NULL AND NOT i.is_percentage "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
     "GROUP BY l.id ORDER BY p.code, l.code"
 )
 

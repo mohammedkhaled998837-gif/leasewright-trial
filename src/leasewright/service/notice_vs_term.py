@@ -17,7 +17,8 @@ NOTICE_SQL = (
     "l.notice_days "
     "FROM leases l JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "WHERE l.status IN ('active', 'holdover', 'draft') AND l.end_date IS NOT NULL "
+    "WHERE (l.status='draft' OR l.id IN (SELECT id FROM tenancies "
+    "WHERE ? BETWEEN start_date AND through_date)) AND l.end_date IS NOT NULL "
     "AND l.notice_days > 0 "
     "ORDER BY p.code, l.code"
 )
@@ -54,7 +55,7 @@ class NoticeTermService(AuditedComponent):
     """One query over the leases that ask for notice."""
 
     def rows(self, *, as_of: date) -> tuple[list[NoticeTermRow], NoticeTermTotal]:
-        found = self._database.query(NOTICE_SQL)
+        found = self._database.query(NOTICE_SQL, (as_of.isoformat(),))
         rows = [
             NoticeTermRow(
                 lease_code=str(row["lease_code"]),

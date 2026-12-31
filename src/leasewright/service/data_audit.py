@@ -20,22 +20,22 @@ RUNNING_SQL = (
     "SELECT l.id AS lease_id, l.code AS lease_code, l.start_date, l.end_date, "
     "l.base_rent_cents, l.deposit_cents, p.code AS property_code, pt.legal_name AS tenant, "
     "pt.email AS tenant_email, pt.phone AS tenant_phone "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
-    "AND (l.end_date IS NULL OR l.end_date >= ?) AND (? IS NULL OR p.code = ?) "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
+    "AND (? IS NULL OR p.code = ?) "
     "ORDER BY p.code, l.code"
 )
 
 STEPS_SQL = (
     "SELECT e.lease_id, e.effective_date FROM lease_escalations e "
-    "JOIN leases l ON l.id = e.lease_id WHERE l.status IN ('active', 'holdover')"
+    "JOIN tenancies l ON l.id = e.lease_id"
 )
 
 CHARGES_SQL = (
     "SELECT lc.lease_id, cc.code AS charge_code, cc.kind AS charge_kind, lc.start_date "
     "FROM lease_charges lc JOIN charge_codes cc ON cc.id = lc.charge_code_id "
-    "JOIN leases l ON l.id = lc.lease_id WHERE l.status IN ('active', 'holdover')"
+    "JOIN tenancies l ON l.id = lc.lease_id"
 )
 
 HIGH = "high"
@@ -75,7 +75,7 @@ class DataAuditService(AuditedComponent):
 
     def findings(self, *, as_of: date, property_code: str | None = None) -> list[Finding]:
         leases = self._database.query(
-            RUNNING_SQL, (as_of.isoformat(), as_of.isoformat(), property_code, property_code)
+            RUNNING_SQL, (as_of.isoformat(), property_code, property_code)
         )
         if not leases:
             return []

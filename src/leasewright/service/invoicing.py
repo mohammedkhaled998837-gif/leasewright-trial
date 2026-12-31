@@ -9,16 +9,18 @@ nineteen invoices generated while one lease is misconfigured.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
 from leasewright.audit import AuditTrail
-from leasewright.calendar_math import Period, period_fraction
+from leasewright.calendar_math import Period, align_to_billing_day, month_start, period_fraction
 from leasewright.constants import MAX_TAX_RATE_BP
 from leasewright.db.connection import Database
 from leasewright.domain.abatement import abatement_lines
 from leasewright.domain.billing import (
+    RECURRING_SOURCE,
+    RENT_SOURCE,
     BillingLine,
     InvoiceDraft,
     assemble_invoice,
@@ -121,35 +123,56 @@ class InvoiceService(AuditedComponent):
     ) -> Invoice:
         with self._database.transaction():
             lease = self._leases.by_code(lease_code)
-            if lease.status not in {LeaseStatus.ACTIVE, LeaseStatus.HOLDOVER} and not (
-                lease.status is LeaseStatus.TERMINATED
-                and self._leases.final_month(day, lease_id=lease.id)
-            ):
-                raise RuleViolation(
-                    f"lease {lease.code} is {lease.status.value} and cannot bill this month",
-                    lease_code=lease.code,
-                )
+            lease = self._billing_term(lease, day)
             period = billing_period(lease, day)
             draft = self._build_draft(lease, period, tax_rate_bp, due_days)
             invoice = self._invoices.create_from_draft(draft, actor=actor, occurred_at=occurred_at)
             # A first explicit single-lease rate establishes the term on an unpriced
             # lease. A batch override or a preview must never change lease terms.
-            if remember_rate and tax_rate_bp is not None and lease.tax_rate_bp is None:
+            if (
+                remember_rate
+                and tax_rate_bp is not None
+                and lease.tax_rate_bp is None
+                and not invoice.replaces
+            ):
                 self._leases.update(
                     lease.id, {"tax_rate_bp": tax_rate_bp}, actor=actor, occurred_at=occurred_at
                 )
             return invoice
 
+    def _billing_term(self, lease: Lease, day: date) -> Lease:
+        """Keep the original contract intact when billing a past holdover."""
+        if lease.status in {LeaseStatus.ACTIVE, LeaseStatus.HOLDOVER}:
+            return lease
+        row = self._database.query_one(
+            "SELECT last_day FROM tenancies WHERE id=? AND ? BETWEEN start_date AND through_date",
+            (lease.id, day.isoformat()),
+        )
+        if row is not None:
+            return replace(lease, end_date=date.fromisoformat(row["last_day"]))
+        if self._leases.final_month(day, lease_id=lease.id):
+            return replace(lease, end_date=lease.terminated_on)
+        raise RuleViolation(
+            f"lease {lease.code} is {lease.status.value} and cannot bill this month",
+            lease_code=lease.code,
+        )
+
     def _billing_leases(self, day: date, property_code: str | None = None) -> list[Lease]:
         running = self._leases.active_on(day, property_code)
         ending = self._leases.final_month(day, property_code=property_code)
-        return sorted(running + ending, key=lambda lease: lease.code)
+        return sorted(
+            {item.id: item for item in running + ending}.values(), key=lambda lease: lease.code
+        )
 
     def _build_draft(
         self, lease: Lease, period: Period, tax_rate_bp: int | None, due_days: int
     ) -> InvoiceDraft:
-        if tax_rate_bp is None:
-            tax_rate_bp = self._original_rate(lease, period)
+        original = self._original(lease, period)
+        if original is not None and tax_rate_bp is None:
+            taxable = sum(
+                line.amount_cents for line in self._invoices.lines(original.id) if line.taxable
+            )
+            tax_rate_bp = self._invoices.issue_rate(original, taxable)
         if tax_rate_bp is None:
             tax_rate_bp = lease.tax_rate_bp
         if tax_rate_bp is None:
@@ -170,8 +193,10 @@ class InvoiceService(AuditedComponent):
                 f"{due_days}",
                 field="due_days",
             )
-        rent, recurring = self._period_lines(lease, period)
-        issue_date = max(period.start, lease.start_date)
+        rent, recurring = self._period_lines(lease, period, original)
+        issue_date = max(
+            period.start, align_to_billing_day(month_start(period.start), lease.billing_day)
+        )
         return assemble_invoice(
             lease=lease,
             period=period,
@@ -183,16 +208,24 @@ class InvoiceService(AuditedComponent):
         )
 
     def _period_lines(
-        self, lease: Lease, period: Period
+        self, lease: Lease, period: Period, original: Invoice | None
     ) -> tuple[list[BillingLine], list[BillingLine]]:
         codes = self._codes.all()
         rent_code = rent_charge_code(codes)
+        flags = (
+            {}
+            if original is None
+            else {
+                (line.source, line.charge_code_id): line.taxable
+                for line in self._invoices.lines(original.id)
+            }
+        )
         schedule = build_schedule(
             lease_code=lease.code,
             start_date=lease.start_date,
             base_rent_cents=lease.base_rent_cents,
             escalations=self._escalations.all(lease.id),
-            term_end=lease.end_date,
+            term_end=None if lease.status is LeaseStatus.HOLDOVER else lease.end_date,
             cpi_readings=CpiStore(self._database, self._audit).readings(),
         )
         rent = rent_lines(
@@ -200,11 +233,15 @@ class InvoiceService(AuditedComponent):
             period=period,
             basis=lease.proration_basis,
             charge_code_id=rent_code.id,
+            taxable=flags.get((RENT_SOURCE, rent_code.id), rent_code.taxable),
         )
         recurring = recurring_lines(
             lease=lease,
             charges=self._charges.all(lease.id),
-            codes={code.id: code for code in codes},
+            codes={
+                code.id: replace(code, taxable=flags.get((RECURRING_SOURCE, code.id), code.taxable))
+                for code in codes
+            },
             period=period,
         )
         credits = abatement_lines(
@@ -215,28 +252,17 @@ class InvoiceService(AuditedComponent):
         )
         return [*rent, *credits], recurring
 
-    def _original_rate(self, lease: Lease, period: Period) -> int | None:
-        """An explicit new rate can correct a wrong bill. Otherwise keep the dated rate."""
+    def _original(self, lease: Lease, period: Period) -> Invoice | None:
+        """The first bill in the chain gives a replacement its tax flags, and its rate too.
+
+        A rate typed for the replacement wins, because a wrong rate has to be correctable.
+        """
         row = self._database.query_one(
             "SELECT id FROM dated_invoices WHERE lease_id=? AND period_start=? AND period_end>=? "
-            "AND NOT is_percentage AND status='void' ORDER BY id DESC LIMIT 1",
+            "AND NOT is_percentage AND cam_pool_id IS NULL AND status='void' ORDER BY id LIMIT 1",
             (lease.id, period.start.isoformat(), period.end.isoformat()),
         )
-        if row is None:
-            return None
-        invoice = self._invoices.get(int(row["id"]))
-        base = sum(line.amount_cents for line in self._invoices.lines(invoice.id) if line.taxable)
-        return self._issue_rate(invoice, base)
-
-    def _issue_rate(self, invoice: Invoice, taxable: int) -> int:
-        """Use the issue-time override even when a batch used a different lease rate."""
-        for entry in self._audit.history("invoice", invoice.id):
-            if entry.action == "invoice.create" and entry.details.get("tax_rate_bp") is not None:
-                return int(entry.details["tax_rate_bp"])
-        # Old bills stored only the taxable lines and the rounded tax.
-        if taxable <= 0:
-            return 0
-        return apply_ratio(invoice.tax_cents, 10_000, taxable)
+        return None if row is None else self._invoices.get(int(row["id"]))
 
     def correct_termination(
         self, lease: Lease, last: date, *, actor: str, occurred_at: str
@@ -252,7 +278,7 @@ class InvoiceService(AuditedComponent):
                     for line in issued
                     if line.period_start <= last
                 )
-                subtotal, base, tax = line_totals(kept, self._issue_rate(invoice, taxable))
+                subtotal, base, tax = line_totals(kept, self._invoices.issue_rate(invoice, taxable))
             # Preserve independent adjustments. The original lines remain the as-issued record.
             delta = subtotal + tax - invoice.subtotal_cents - invoice.tax_cents
             if delta == 0:
@@ -331,8 +357,9 @@ class InvoiceService(AuditedComponent):
         previews: list[InvoicePreview] = []
         for lease in self._billing_leases(day):
             try:
-                period = billing_period(lease, day)
-                draft = self._build_draft(lease, period, tax_rate_bp, due_days)
+                term = self._billing_term(lease, day)
+                period = billing_period(term, day)
+                draft = self._build_draft(term, period, tax_rate_bp, due_days)
             except LeasewrightError as error:
                 previews.append(
                     InvoicePreview(

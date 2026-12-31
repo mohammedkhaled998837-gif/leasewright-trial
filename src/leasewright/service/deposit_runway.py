@@ -19,9 +19,9 @@ BASIS_POINTS = 10_000
 
 RENT_SQL = (
     "SELECT COALESCE(sum(l.base_rent_cents), 0) AS rent, count(*) AS leases "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
-    "AND (l.end_date IS NULL OR l.end_date >= ?) AND (? IS NULL OR p.code = ?)"
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
+    "AND (? IS NULL OR p.code = ?)"
 )
 
 
@@ -36,7 +36,7 @@ class Runway:
 
     @property
     def months_bp(self) -> int:
-        """How many months of the roll's rent the deposits would cover, in hundredths of a month."""
+        """Deposit cover in ten-thousandths of a month."""
         if self.rent_cents <= 0:
             return 0
         return self.held_cents * BASIS_POINTS // self.rent_cents
@@ -46,11 +46,11 @@ class DepositRunwayService(AuditedComponent):
     """Two numbers the product already holds, read against each other."""
 
     def build(self, *, as_of: date, property_code: str | None = None) -> Runway:
-        balances = DepositStore(self._database, self._audit).balances()
-        held = [amount for _, _, amount in balances if amount > 0]
-        found = self._database.query(
-            RENT_SQL, (as_of.isoformat(), as_of.isoformat(), property_code, property_code)
+        balances = DepositStore(self._database, self._audit).balances(
+            as_of=as_of, property_code=property_code
         )
+        held = [amount for _, _, amount in balances if amount > 0]
+        found = self._database.query(RENT_SQL, (as_of.isoformat(), property_code, property_code))
         row = found[0]
         return Runway(
             held_cents=sum(held),

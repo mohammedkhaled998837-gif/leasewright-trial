@@ -62,7 +62,10 @@ def report_register(
         f"{money_column(totals.outstanding_cents)} still open",
     )
     payload = {
-        "months": [asdict(row) for row in rows],
+        "months": [
+            {k: v for k, v in asdict(row).items() if k != "window_outstanding_cents"}
+            for row in rows
+        ],
         "totals": asdict(totals),
     }
     return EXIT_ANSWERED, choose(app.json_mode, payload, answer)

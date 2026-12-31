@@ -21,10 +21,10 @@ GRANTED_SQL = (
     "JOIN documents i ON i.id = il.invoice_id "
     "WHERE i.lease_id = l.id AND il.source = 'abatement' AND i.status != 'void' "
     "AND il.period_end >= ?), 0) AS credit_cents "
-    "FROM leases l JOIN units u ON u.id = l.unit_id "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
     "JOIN rent_abatements ra ON ra.lease_id = l.id AND ra.start_date <= ? "
-    "WHERE l.status IN ('active', 'holdover') "
+    "WHERE (SELECT day FROM cutoff) BETWEEN l.start_date AND l.through_date "
     "GROUP BY l.id ORDER BY p.code, l.code"
 )
 

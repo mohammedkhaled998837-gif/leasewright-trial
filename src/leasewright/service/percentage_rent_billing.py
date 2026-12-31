@@ -20,6 +20,8 @@ from leasewright.domain.billing import (
     InvoiceDraft,
     assemble_invoice,
     percentage_rent_number,
+    separate_bill_rate,
+    untaxed_note,
 )
 from leasewright.errors import RuleViolation
 from leasewright.metrics import PERCENTAGE_RENT_BILLED, Counters
@@ -77,6 +79,8 @@ class PercentageRentBillingService(AuditedComponent):
         lease_code: str,
         day: date,
         apply: bool,
+        tax_rate_bp: int | None = None,
+        default_tax_rate_bp: int = 0,
         actor: str,
         occurred_at: str,
     ) -> PercentageRentBill:
@@ -100,6 +104,9 @@ class PercentageRentBillingService(AuditedComponent):
                     lease_code=lease.code,
                     year=year,
                     adjustment=adjustment,
+                    tax_rate_bp=separate_bill_rate(
+                        lease, typed=tax_rate_bp, default=default_tax_rate_bp
+                    ),
                     existing=None if existing is None else int(existing["id"]),
                     actor=actor,
                     occurred_at=occurred_at,
@@ -122,6 +129,7 @@ class PercentageRentBillingService(AuditedComponent):
         year: Period,
         adjustment: int,
         existing: int | None,
+        tax_rate_bp: int,
         actor: str,
         occurred_at: str,
     ) -> tuple[str, str]:
@@ -132,9 +140,10 @@ class PercentageRentBillingService(AuditedComponent):
                 PERCENTAGE_RENT_BILLED, occurred_at=occurred_at
             )
             if existing is not None:
-                adjusted = invoices.adjust(
+                adjusted = invoices.adjust_supply(
                     existing,
                     amount_cents=adjustment,
+                    taxable=any(line.taxable for line in invoices.lines(existing)),
                     reason=f"percentage rent reassessed for the lease year from {year.start}",
                     actor=actor,
                     occurred_at=occurred_at,
@@ -142,14 +151,18 @@ class PercentageRentBillingService(AuditedComponent):
                 )
                 return adjusted.number, f"adjusted invoice {adjusted.number} for the year's rent"
             lease = LeaseStore(self._database, self._audit).get(lease_id)
-            raised = invoices.create_from_draft(
-                self._draft(lease, year, adjustment, date.fromisoformat(occurred_at[:10])),
-                actor=actor,
-                occurred_at=occurred_at,
+            draft = self._draft(
+                lease, year, adjustment, date.fromisoformat(occurred_at[:10]), tax_rate_bp
             )
-            return raised.number, f"raised invoice {raised.number} for the year's rent"
+            raised = invoices.create_from_draft(draft, actor=actor, occurred_at=occurred_at)
+            return (
+                raised.number,
+                f"raised invoice {raised.number} for the year's rent{untaxed_note(draft)}",
+            )
 
-    def _draft(self, lease: Lease, year: Period, adjustment: int, raised_on: date) -> InvoiceDraft:
+    def _draft(
+        self, lease: Lease, year: Period, adjustment: int, raised_on: date, tax_rate_bp: int
+    ) -> InvoiceDraft:
         """The year's bill, dated by the day it is raised."""
         codes = ChargeCodeStore(self._database, self._audit).all()
         code = next((item for item in codes if item.kind is ChargeKind.PERCENTAGE_RENT), None)
@@ -163,7 +176,7 @@ class PercentageRentBillingService(AuditedComponent):
             description=f"Percentage rent for the lease year from {year.start}",
             period=year,
             amount_cents=adjustment,
-            taxable=False,
+            taxable=code.taxable,
             source=PERCENTAGE_RENT_SOURCE,
         )
         draft = assemble_invoice(
@@ -173,7 +186,7 @@ class PercentageRentBillingService(AuditedComponent):
             due_date=raised_on,
             rent=[line],
             recurring=[],
-            tax_rate_bp=0,
+            tax_rate_bp=tax_rate_bp,
         )
         return replace(draft, number=percentage_rent_number(lease.code, year))
 

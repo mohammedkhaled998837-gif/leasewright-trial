@@ -14,12 +14,11 @@ from datetime import date
 from leasewright.wiring import AuditedComponent
 
 ENDED_SQL = (
-    "SELECT l.code AS lease_code, l.start_date, l.end_date, l.terminated_on, "
+    "SELECT l.code AS lease_code, l.start_date, l.last_day AS end_date, l.terminated_on, "
     "p.code AS property_code "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-    "WHERE l.status IN ('expired', 'terminated') AND l.start_date <= ? "
-    "AND (COALESCE(l.terminated_on, l.end_date) IS NULL "
-    "     OR COALESCE(l.terminated_on, l.end_date) <= ?) "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
+    "WHERE l.start_date <= ? "
+    "AND l.last_day <= ? "
     "AND (? IS NULL OR p.code = ?) "
     "ORDER BY p.code, l.code"
 )

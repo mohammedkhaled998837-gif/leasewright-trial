@@ -709,7 +709,8 @@ def test_the_units_are_banded_by_their_longest_empty_stretch(tmp_path: Path) -> 
     )
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
-    assert payload == []
+    # July through December after the 30 June handback.
+    assert payload == [{"band": "over a quarter", "days": 184, "units": 1}]
     sheet = tmp_path / "vacancy-bands.csv"
     exported = run_cli(
         runner,

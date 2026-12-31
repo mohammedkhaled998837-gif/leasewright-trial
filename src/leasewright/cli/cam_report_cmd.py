@@ -7,6 +7,7 @@ command module that grows by appending is how a file reaches five hundred lines.
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import date
 from typing import Any
 
@@ -16,7 +17,7 @@ from leasewright.calendar_math import month_end
 from leasewright.cli import EXIT_ANSWERED, AppContext, pass_app
 from leasewright.cli.answer import answer_table
 from leasewright.cli.cam_cmd import cam_group
-from leasewright.cli.options import REASON_OPTION
+from leasewright.cli.options import REASON_OPTION, SEPARATE_BILL_TAX_OPTION
 from leasewright.cli.render import choose, key_values, money_column, section, table
 from leasewright.service.cam_budget import CamBudgetService
 from leasewright.service.cam_estimate import CamEstimateService
@@ -97,7 +98,7 @@ def cam_estimates(
     charges = LeaseChargeStore(app.database, app.audit)
     rows: list[dict[str, Any]] = []
     for pool in pools:
-        for row in service.monthly(pool_id=pool.id, month=month):
+        for row in service.monthly(pool_id=pool.id, month=month, basis=code.allocation_basis):
             rows.append(
                 {
                     "pool": pool.name,
@@ -169,13 +170,20 @@ def cam_variance(app: AppContext, property_code: str, fiscal_year: int) -> tuple
     "--apply",
     "apply_now",
     is_flag=True,
-    help="Put each difference on the lease's last CAM invoice.",
+    help="Adjust the last CAM invoice or issue a separate bill.",
 )
+@SEPARATE_BILL_TAX_OPTION
 @pass_app
-def cam_true_up(app: AppContext, pool_id: int, apply_now: bool) -> tuple[int, str]:
+def cam_true_up(
+    app: AppContext, pool_id: int, apply_now: bool, tax_rate_bp: int | None
+) -> tuple[int, str]:
     """Bill or credit the difference the reconciliation found for a pool."""
     rows = CamTrueUpService(app.database, app.audit).true_up(
-        pool_id, apply=apply_now, **app.stamp_kwargs()
+        pool_id,
+        apply=apply_now,
+        tax_rate_bp=tax_rate_bp,
+        default_tax_rate_bp=app.config.tax_rate_bp,
+        **app.stamp_kwargs(),
     )
     return answer_table(
         app,
@@ -220,4 +228,18 @@ def cam_reconcile(app: AppContext, pool_id: int) -> tuple[int, str]:
             f"true-up     {money_column(result.difference_cents)}",
         ]
     )
-    return EXIT_ANSWERED, choose(app.json_mode, result, section(body, summary))
+    payload = {
+        **asdict(result),
+        "billed_cents": result.billed_cents,
+        "true_up_cents": result.difference_cents,
+        "applied_cents": result.true_up_cents,
+        "rows": [
+            {
+                **asdict(row),
+                "applied_cents": row.true_up_cents,
+                "true_up_cents": row.difference_cents,
+            }
+            for row in result.rows
+        ],
+    }
+    return EXIT_ANSWERED, choose(app.json_mode, payload, section(body, summary))

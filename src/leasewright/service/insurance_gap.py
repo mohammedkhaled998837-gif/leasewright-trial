@@ -16,10 +16,10 @@ from leasewright.wiring import AuditedComponent
 RUNNING_SQL = (
     "SELECT l.id AS lease_id, l.code AS lease_code, pt.legal_name AS tenant, "
     "p.code AS property_code, u.code AS unit_code, l.base_rent_cents, l.end_date "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
-    "AND (l.end_date IS NULL OR l.end_date >= ?) AND (? IS NULL OR p.code = ?) "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
+    "AND (? IS NULL OR p.code = ?) "
     "ORDER BY p.code, l.code"
 )
 
@@ -65,7 +65,7 @@ class InsuranceGapService(AuditedComponent):
         self, *, as_of: date, property_code: str | None = None
     ) -> tuple[list[GapRow], GapTotal]:
         day = as_of.isoformat()
-        running = self._database.query(RUNNING_SQL, (day, day, property_code, property_code))
+        running = self._database.query(RUNNING_SQL, (day, property_code, property_code))
         insured = {int(row["lease_id"]) for row in self._database.query(INSURED_SQL, (day, day))}
         gaps = [
             GapRow(

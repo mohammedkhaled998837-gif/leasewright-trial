@@ -38,6 +38,7 @@ class OwnerStatement:
     deposits_held_cents: Cents
     distributed_cents: Cents
     lines: tuple[OwnerLine, ...]
+    tax_cents: Cents = 0
 
     @property
     def uncollected_cents(self) -> Cents:
@@ -48,7 +49,11 @@ class OwnerStatement:
         reports for the same property said zero.
         """
         return (
-            self.billed_cents - self.credited_cents - self.written_off_cents - self.collected_cents
+            self.billed_cents
+            + self.tax_cents
+            - self.credited_cents
+            - self.written_off_cents
+            - self.collected_cents
         )
 
     @property
@@ -77,6 +82,7 @@ class OwnerStatementService(AuditedComponent):
             SELECT count(DISTINCT CASE WHEN kind='invoice' THEN lease_id END) AS leases,
             sum(CASE WHEN account='bill' AND kind='credit note'
                 THEN tax_cents-amount_cents ELSE 0 END) AS credits,
+            sum(CASE WHEN account='bill' THEN tax_cents ELSE 0 END) AS tax,
             sum(CASE WHEN account='loss' THEN amount_cents ELSE 0 END) AS losses,
             sum(CASE WHEN account='application' THEN amount_cents ELSE 0 END) AS collected
             FROM movements m JOIN leases l ON l.id=m.lease_id JOIN units u ON u.id=l.unit_id
@@ -98,6 +104,7 @@ class OwnerStatementService(AuditedComponent):
             deposits_held_cents=self._deposits(property_code, period_end),
             distributed_cents=self._distributed(property_code, period_start, period_end),
             lines=lines,
+            tax_cents=int(totals["tax"] or 0),
         )
 
     def _lines(self, property_code: str, start: date, end: date) -> tuple[OwnerLine, ...]:

@@ -28,9 +28,9 @@ ARREARS_SQL = (
 
 LET_SQL = (
     "SELECT p.code AS property_code, count(*) AS units "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
-    "AND (l.end_date IS NULL OR l.end_date >= ?) AND (? IS NULL OR p.code = ?) "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
+    "AND (? IS NULL OR p.code = ?) "
     "GROUP BY p.code"
 )
 
@@ -82,7 +82,7 @@ class ArrearsIntensityService(AuditedComponent):
         }
         let = {
             row["property_code"]: int(row["units"])
-            for row in self._database.query(LET_SQL, (day, day, property_code, property_code))
+            for row in self._database.query(LET_SQL, (day, property_code, property_code))
         }
         found = [
             IntensityRow(

@@ -13,11 +13,16 @@ from datetime import date
 from leasewright.wiring import AuditedComponent
 
 OCCUPANCY_SQL = (
-    "SELECT u.code AS unit_code, p.code AS property_code, u.status AS unit_status, "
-    "(SELECT count(*) FROM leases l WHERE l.unit_id = u.id "
-    "AND l.status IN ('active', 'holdover')) AS running_leases, "
-    "(SELECT group_concat(l.code, ', ') FROM leases l WHERE l.unit_id = u.id "
-    "AND l.status IN ('active', 'holdover')) AS lease_codes "
+    "WITH held AS (SELECT * FROM tenancies WHERE ? BETWEEN start_date AND through_date "
+    "AND terminated_on IS NOT ?) "
+    "SELECT u.code AS unit_code, p.code AS property_code, CASE WHEN "
+    "u.status='out_of_service' THEN u.status ELSE "
+    "coalesce((SELECT target_status FROM unit_transitions WHERE unit_id=u.id "
+    "AND effective_on<=? AND previous_status IS NULL ORDER BY effective_on DESC LIMIT 1), "
+    "(SELECT previous_status FROM unit_transitions WHERE unit_id=u.id AND effective_on>? "
+    "AND previous_status IS NOT NULL ORDER BY effective_on LIMIT 1),u.status) END AS unit_status, "
+    "(SELECT count(*) FROM held l WHERE l.unit_id = u.id) AS running_leases, "
+    "(SELECT group_concat(l.code, ', ') FROM held l WHERE l.unit_id = u.id) AS lease_codes "
     "FROM units u JOIN properties p ON p.id = u.property_id "
     "ORDER BY p.code, u.code"
 )
@@ -72,7 +77,7 @@ class UnitOccupancyService(AuditedComponent):
     """One query over the units and the leases that run on them."""
 
     def rows(self, *, as_of: date) -> tuple[list[UnitOccupancyRow], UnitOccupancyTotal]:
-        found = self._database.query(OCCUPANCY_SQL)
+        found = self._database.query(OCCUPANCY_SQL, (as_of.isoformat(),) * 4)
         rows = [
             UnitOccupancyRow(
                 unit_code=str(row["unit_code"]),

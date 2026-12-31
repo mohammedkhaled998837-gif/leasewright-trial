@@ -17,10 +17,11 @@ MONTHS_IN_YEAR = 12
 MONTHS_SQL = (
     "SELECT l.code AS lease_code, p.code AS property_code, l.start_date, l.end_date, "
     "l.status, (SELECT group_concat(substr(i.period_start, 1, 7), ',') FROM documents i "
-    "WHERE i.lease_id = l.id AND i.status != 'void') AS billed_months "
-    "FROM leases l JOIN units u ON u.id = l.unit_id "
+    "WHERE i.lease_id = l.id AND i.status != 'void' AND i.cam_pool_id IS NULL "
+    "AND NOT i.is_percentage) AS billed_months "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
     "ORDER BY p.code, l.code"
 )
 

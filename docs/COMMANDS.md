@@ -159,7 +159,7 @@ leasewright lease percentage-rent set LEASE_CODE --breakpoint-cents N --rate-bp 
 leasewright lease percentage-rent report LEASE_CODE --from YYYY-MM-DD --to YYYY-MM-DD --sales-cents N
 leasewright lease percentage-rent correct-sales LEASE_CODE --from YYYY-MM-DD --to YYYY-MM-DD --sales-cents N --reason TEXT
 leasewright lease percentage-rent portfolio [--as-of YYYY-MM-DD] [--csv PATH]
-leasewright lease percentage-rent bill LEASE_CODE [--day YYYY-MM-DD] [--apply]
+leasewright lease percentage-rent bill LEASE_CODE [--day YYYY-MM-DD] [--apply] [--tax-rate-bp N]
 leasewright lease percentage-rent assess LEASE_CODE [--day YYYY-MM-DD]
 ```
 
@@ -236,7 +236,16 @@ amounts in whole cents, the area in square metres and the date the roll describe
 on every row.
 
 `--tax-rate-bp` is basis points, so 20% is `--tax-rate-bp 2000`. Tax applies once
-to the taxable subtotal. `invoice list` returns the newest period first, and its
+to the taxable subtotal. The rent code sets the tax flag for both rent and
+its abatement. A replacement retains the first bill's tax flags and rate.
+Credits reverse the original tax on the day the credit is made.
+
+For a first monthly bill, `--billing-day` sets the issue day in the service month,
+bounded by the first day covered and the last calendar day of that month. The
+due interval runs from that date. A termination includes the last day of rent.
+The unit becomes vacant at handback, and the first empty day is the next day.
+
+`invoice list` returns the newest period first, and its
 `--from`/`--to` bounds compare against the period an invoice covers rather than
 the day it was raised. `invoice adjust` moves the total without touching the
 lines: the amount is negative for a credit, a reason is required, and an
@@ -328,12 +337,16 @@ leasewright cam estimates --property PROPERTY_CODE --year 2026 --month YYYY-MM [
 leasewright cam variance --property PROPERTY_CODE --year 2026
 leasewright cam year --property PROPERTY_CODE --year YYYY [--csv PATH]
 leasewright cam close POOL_ID [--note TEXT]
-leasewright cam true-up POOL_ID [--apply]
+leasewright cam true-up POOL_ID [--apply] [--tax-rate-bp N]
 leasewright cam reconcile POOL_ID
 leasewright cam list [--property PROPERTY_CODE] [--csv PATH]
 ```
 
-`--basis` is `area`, `equal` or `fixed_share`. Allocation spreads the pool across
+`--basis` is `area`, `equal` or `fixed_share`. When omitted, allocation and
+monthly estimates use the basis on the CAM charge code, defaulting to area.
+The pool year begins in the property's fiscal start month in the named year.
+For example, an October start for 2026 covers October 2026 through September 2027.
+Allocation spreads the pool across
 the leases in force on the date, honours per-lease caps by redistributing the
 excess, and reports anything no lease could take as unallocated. A posted pool
 cannot be re-allocated. `cam true-ups [--pool] [--lease]` is the record of what has already been trued up, with
@@ -352,16 +365,21 @@ true-up on it. It is refused while any lease still carries a difference, because
 says the year is done and an unbilled difference says it is not.
 
 `cam true-up POOL_ID [--apply]` takes the difference the reconciliation found and puts it
-on the lease's last CAM invoice for the pool's fiscal year: positive bills the shortfall,
-negative credits the overpayment. Without `--apply` it only says what it would do. An
+on the lease's last CAM invoice for the pool's fiscal year. A positive amount bills the
+shortfall and a negative amount credits the overpayment. If the lease had no estimate,
+the command issues a separate bill today using the configured CAM code, even after
+handback. That bill belongs to this pool alone. Its tax rate is `--tax-rate-bp`, then the
+lease's rate, then `$LEASEWRIGHT_TAX_RATE_BP`; the note says so when a taxable code found
+none. A correction of an earlier bill keeps that bill's own rate. Without `--apply` it previews the result. An
 applied true-up is recorded, so the reconciliation reads zero afterwards instead of
 asking for the same money twice.
 
 `cam reconcile` compares each lease's allocation with the
 CAM its invoices actually collected and reports the true-up: positive to bill,
-negative to credit.
+negative to credit. In JSON, `true_up_cents` is the outstanding difference and
+`applied_cents` is the amount already posted.
 
-`cam estimates` bills each lease its share of one month of the pool's budget: the budget over twelve, split by the space each lease lets, one lease charge per lease for that month, and `--apply` writes them so the next invoice carries the CAM estimate. `cam budget` revises what a pool is expected to cost and records the reason with the previous figure; it refuses a negative budget and a closed pool, because a closed year keeps the budget it was measured against. `cam variance` puts each pool of one property and year against the budget it was set: what it
+`cam estimates` bills each lease its share of one month of the pool's budget: the budget over twelve, split using the CAM allocation basis, one lease charge per lease for that month, and `--apply` writes them so the next invoice carries the CAM estimate. `cam budget` revises what a pool is expected to cost and records the reason with the previous figure; it refuses a negative budget and a closed pool, because a closed year keeps the budget it was measured against. `cam variance` puts each pool of one property and year against the budget it was set: what it
 was budgeted, what it cost, the gap in money and in per cent, where a negative gap means the
 year cost more than planned. A pool created without `--budget-cents` reports no variance
 rather than a zero one, because an unknown budget is not a hundred per cent overspend.
@@ -558,6 +576,15 @@ than inside either one.
 is still draft, with the successor's start date and a late flag for one whose start
 date has passed without being activated. A tenant in that queue stops being billed the
 day the old term ends, so this is the report to read before a month turns over.
+
+`report cash` and `report owner-statement` show the uncollected amount including
+tax. The calculation adds net tax to net charges, then subtracts write-offs and
+cash applied in the same window. The register closes each monthly row at that
+month's end and calculates its outstanding total at the end of the whole window.
+
+`report cam-recovery` applies the fraction paid on each invoice to that invoice's
+pre-tax CAM charges. A fully settled mixed bill therefore recovers exactly the
+CAM amount, even when it also contains rent and tax.
 
 `report unapplied-cash` lists every payment still holding money that was never put
 against an invoice, with its age, so the queue that makes a settled tenant look

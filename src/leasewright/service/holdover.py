@@ -17,17 +17,19 @@ from leasewright.wiring import AuditedComponent
 
 HOLDOVER_SQL = (
     "SELECT l.code AS lease_code, pt.legal_name AS tenant, p.code AS property_code, "
-    "u.code AS unit_code, l.end_date, l.status, l.notice_days, l.base_rent_cents, "
+    "u.code AS unit_code, l.end_date, CASE WHEN l.status='active' THEN "
+    "'active' ELSE 'holdover' END AS status, l.notice_days, l.base_rent_cents, "
     "(SELECT count(*) FROM balances b WHERE b.lease_id = l.id "
     "AND b.status IN ('issued', 'part_paid') AND b.outstanding_cents > 0) AS open_invoices, "
     "(SELECT COALESCE(SUM(b.outstanding_cents), 0) FROM balances b "
     "WHERE b.lease_id = l.id AND b.status IN ('issued', 'part_paid') "
     "AND b.outstanding_cents > 0) AS outstanding_cents "
-    "FROM leases l "
+    "FROM tenancies l "
     "JOIN parties pt ON pt.id = l.party_id "
     "JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.end_date IS NOT NULL AND l.end_date < ? "
+    "WHERE (l.status='active' OR (SELECT day FROM cutoff) <= l.through_date) "
+    "AND l.end_date IS NOT NULL AND l.end_date < ? "
     "AND (? IS NULL OR p.code = ?) "
     "ORDER BY l.end_date, l.code"
 )

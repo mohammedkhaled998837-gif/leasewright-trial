@@ -18,10 +18,10 @@ from leasewright.wiring import AuditedComponent
 RUNNING_SQL = (
     "SELECT l.id AS lease_id, l.code AS lease_code, l.start_date, l.end_date, l.deposit_cents, "
     "pt.legal_name AS tenant, p.code AS property_code "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
-    "AND (l.end_date IS NULL OR l.end_date >= ?) AND (? IS NULL OR p.code = ?) "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
+    "AND (? IS NULL OR p.code = ?) "
     "ORDER BY p.code, l.code"
 )
 
@@ -60,10 +60,10 @@ class DepositGapService(AuditedComponent):
         deposits = DepositStore(self._database, self._audit)
         found: list[DepositGapRow] = []
         for row in self._database.query(
-            RUNNING_SQL, (as_of.isoformat(), as_of.isoformat(), property_code, property_code)
+            RUNNING_SQL, (as_of.isoformat(), property_code, property_code)
         ):
             agreed = int(row["deposit_cents"])
-            held = deposits.ledger(int(row["lease_id"])).balance_cents
+            held = deposits.ledger(int(row["lease_id"]), as_of=as_of).balance_cents
             if agreed == 0 and held == 0:
                 continue
             found.append(

@@ -19,10 +19,10 @@ from leasewright.wiring import AuditedComponent
 RUNNING_SQL = (
     "SELECT l.code AS lease_code, pt.legal_name AS tenant, p.code AS property_code, "
     "cc.code AS charge_code, lc.amount_cents, lc.frequency, lc.start_date, lc.end_date "
-    "FROM lease_charges lc JOIN leases l ON l.id = lc.lease_id "
+    "FROM lease_charges lc JOIN tenancies l ON l.id = lc.lease_id "
     "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id JOIN charge_codes cc ON cc.id = lc.charge_code_id "
-    "WHERE l.status IN ('active', 'holdover') AND lc.start_date <= ? "
+    "WHERE ? BETWEEN l.start_date AND l.through_date AND lc.start_date <= ? "
     "AND (lc.end_date IS NULL OR lc.end_date >= ?) AND (? IS NULL OR p.code = ?) "
     "ORDER BY cc.code, p.code, l.code"
 )
@@ -107,7 +107,8 @@ class ChargeRegisterService(AuditedComponent):
     def rows(self, *, as_of: date, property_code: str | None = None) -> list[ChargeLine]:
         found: list[ChargeLine] = []
         for row in self._database.query(
-            RUNNING_SQL, (as_of.isoformat(), as_of.isoformat(), property_code, property_code)
+            RUNNING_SQL,
+            (as_of.isoformat(), as_of.isoformat(), as_of.isoformat(), property_code, property_code),
         ):
             found.append(
                 ChargeLine(

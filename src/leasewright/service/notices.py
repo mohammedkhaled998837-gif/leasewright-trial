@@ -17,9 +17,9 @@ from leasewright.wiring import AuditedComponent
 RUNNING_SQL = (
     "SELECT l.code AS lease_code, l.start_date, l.end_date, l.notice_days, "
     "p.code AS property_code, u.code AS unit_code, pt.legal_name AS tenant "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.end_date IS NOT NULL "
+    "WHERE ? BETWEEN l.start_date AND l.through_date AND l.end_date IS NOT NULL "
     "AND (? IS NULL OR p.code = ?) "
     "ORDER BY l.end_date, l.code"
 )
@@ -55,7 +55,9 @@ class NoticeService(AuditedComponent):
         property_code: str | None = None,
     ) -> list[NoticeRow]:
         found: list[NoticeRow] = []
-        for row in self._database.query(RUNNING_SQL, (property_code, property_code)):
+        for row in self._database.query(
+            RUNNING_SQL, (as_of.isoformat(), property_code, property_code)
+        ):
             ends_on = date.fromisoformat(row["end_date"])
             notice_days = int(row["notice_days"] or 0)
             notice_by = ends_on - timedelta(days=notice_days)

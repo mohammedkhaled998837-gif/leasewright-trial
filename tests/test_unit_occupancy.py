@@ -36,12 +36,13 @@ def test_a_unit_marked_let_with_nobody_in_it_is_reported(tmp_path: Path) -> None
     listed = run_cli(runner, db_path, "--json", "unit", "list", "--property", "P1")
     assert listed.exit_code == 0, listed.output
     unit_id = json.loads(listed.output)[0]["id"]
-    marked = run_cli(runner, db_path, "unit", "update", str(unit_id), "--status", "occupied")
-    assert marked.exit_code == 0, marked.output
     ended = run_cli(
         runner, db_path, "lease", "terminate", "L-1", "--on", "2026-05-31", "--reason", "left"
     )
     assert ended.exit_code == 0, ended.output
+    # Termination now releases the unit. Plant the disagreement after handback.
+    marked = run_cli(runner, db_path, "unit", "update", str(unit_id), "--status", "occupied")
+    assert marked.exit_code == 0, marked.output
     result = run_cli(runner, db_path, "--json", "report", "unit-occupancy", "--as-of", "2026-06-01")
     payload = json.loads(result.output)
     row = payload["units"][0]

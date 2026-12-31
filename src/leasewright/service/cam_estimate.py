@@ -14,6 +14,7 @@ from datetime import date
 from leasewright.calendar_math import month_start
 from leasewright.domain.cam import Participant, compute_allocation
 from leasewright.errors import RuleViolation
+from leasewright.models.enums import AllocationBasis
 from leasewright.store.cam import CamPoolStore
 from leasewright.wiring import AuditedComponent
 
@@ -31,8 +32,10 @@ class CamEstimateRow:
 
 
 class CamEstimateService(AuditedComponent):
-    def monthly(self, *, pool_id: int, month: date) -> list[CamEstimateRow]:
-        """The month's estimate per lease in force, split by the space each one lets."""
+    def monthly(
+        self, *, pool_id: int, month: date, basis: AllocationBasis | None = None
+    ) -> list[CamEstimateRow]:
+        """The month's estimate per lease in force, split on the selected basis."""
         pool = CamPoolStore(self._database, self._audit).get(pool_id)
         if pool.budget_cents is None:
             raise RuleViolation(
@@ -41,12 +44,11 @@ class CamEstimateService(AuditedComponent):
             )
         start = month_start(month)
         rows = self._database.query(
-            "SELECT l.id, l.code, u.area_milli_sqm FROM leases l "
+            "SELECT l.id, l.code, u.area_milli_sqm FROM tenancies l "
             "JOIN units u ON u.id = l.unit_id "
-            "WHERE u.property_id = ? AND l.status IN ('active', 'holdover') "
-            "AND l.start_date <= ? AND (l.end_date IS NULL OR l.end_date >= ?) "
+            "WHERE u.property_id = ? AND ? BETWEEN l.start_date AND l.through_date "
             "ORDER BY l.code",
-            (pool.property_id, start.isoformat(), start.isoformat()),
+            (pool.property_id, start.isoformat()),
         )
         if not rows:
             return []
@@ -55,7 +57,11 @@ class CamEstimateService(AuditedComponent):
             Participant(int(row["id"]), area_milli_sqm=int(row["area_milli_sqm"])) for row in rows
         ]
         codes = {int(row["id"]): str(row["code"]) for row in rows}
-        allocation = compute_allocation(monthly_budget, participants)
+        allocation = compute_allocation(
+            monthly_budget,
+            participants,
+            basis=basis or CamPoolStore(self._database, self._audit).default_basis(),
+        )
         return [
             CamEstimateRow(
                 lease_id=item.lease_id,

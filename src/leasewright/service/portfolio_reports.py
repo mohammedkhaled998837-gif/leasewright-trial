@@ -106,12 +106,12 @@ class PortfolioReportService(AuditedComponent):
             "SELECT l.code AS lease_code, pt.legal_name AS tenant, p.code AS property_code, "
             "a.start_date, a.end_date, "
             "a.percent_bp, a.reason, l.base_rent_cents FROM rent_abatements a "
-            "JOIN leases l ON l.id = a.lease_id JOIN parties pt ON pt.id = l.party_id "
+            "JOIN tenancies l ON l.id = a.lease_id JOIN parties pt ON pt.id = l.party_id "
             "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-            "WHERE l.status IN ('active', 'holdover') AND a.end_date >= ? "
+            "WHERE ? BETWEEN l.start_date AND l.through_date AND a.end_date >= ? "
             "AND (? IS NULL OR p.code = ?) "
             "ORDER BY a.start_date, l.code",
-            (as_of.isoformat(), property_code, property_code),
+            (as_of.isoformat(), as_of.isoformat(), property_code, property_code),
         )
         return [
             ConcessionRow(

@@ -14,9 +14,8 @@ from datetime import date
 from leasewright.wiring import AuditedComponent
 
 DRIFT_SQL = (
-    "WITH held AS (SELECT l.unit_id, l.code, l.start_date FROM leases l "
-    "WHERE l.status IN ('active', 'holdover') "
-    "OR (l.status = 'terminated' AND l.terminated_on >= ?)) "
+    "WITH held AS (SELECT l.unit_id, l.code, l.start_date FROM tenancies l "
+    "WHERE ? BETWEEN l.start_date AND l.through_date AND l.terminated_on IS NOT ?) "
     "SELECT p.code AS property_code, u.code AS unit_code, u.status AS unit_status, "
     "(SELECT h.code FROM held h WHERE h.unit_id = u.id ORDER BY h.start_date LIMIT 1) "
     "AS running_lease FROM units u JOIN properties p ON p.id = u.property_id "
@@ -56,7 +55,7 @@ class UnitStatusDriftService(AuditedComponent):
     """One query pairing each unit's status with the running lease on it."""
 
     def rows(self, *, today: date) -> tuple[list[DriftRow], DriftTotal]:
-        found = self._database.query(DRIFT_SQL, (today.isoformat(),))
+        found = self._database.query(DRIFT_SQL, (today.isoformat(), today.isoformat()))
         rows = [
             DriftRow(
                 property_code=str(row["property_code"]),

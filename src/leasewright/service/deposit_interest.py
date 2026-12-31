@@ -23,10 +23,10 @@ BASIS_POINTS = 10_000
 RUNNING_SQL = (
     "SELECT l.id AS lease_id, l.code AS lease_code, pt.legal_name AS tenant, "
     "p.code AS property_code "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
-    "AND (l.end_date IS NULL OR l.end_date >= ?) AND (? IS NULL OR p.code = ?) "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
+    "AND (? IS NULL OR p.code = ?) "
     "ORDER BY p.code, l.code"
 )
 
@@ -64,9 +64,9 @@ class DepositInterestService(AuditedComponent):
         deposits = DepositStore(self._database, self._audit)
         found: list[DepositInterestRow] = []
         for lease in self._database.query(
-            RUNNING_SQL, (as_of.isoformat(), as_of.isoformat(), property_code, property_code)
+            RUNNING_SQL, (as_of.isoformat(), property_code, property_code)
         ):
-            ledger = deposits.ledger(int(lease["lease_id"]))
+            ledger = deposits.ledger(int(lease["lease_id"]), as_of=as_of)
             held = [item for item in ledger.movements if item.kind == HELD]
             if not held:
                 continue

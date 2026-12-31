@@ -17,9 +17,10 @@ from leasewright.wiring import AuditedComponent
 DECIDING_SQL = (
     "SELECT l.code AS lease_code, l.start_date, l.end_date, l.notice_days, "
     "pt.legal_name AS tenant, p.code AS property_code "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.end_date IS NOT NULL AND l.end_date >= ? "
+    "WHERE ? BETWEEN l.start_date AND l.through_date AND l.end_date IS NOT "
+    "NULL AND l.end_date >= ? "
     "AND (? IS NULL OR p.code = ?) "
     "ORDER BY l.end_date, l.code"
 )
@@ -66,7 +67,7 @@ class NoticeDeadlineService(AuditedComponent):
         horizon = as_of + timedelta(days=within_days)
         found: list[NoticeRow] = []
         for row in self._database.query(
-            DECIDING_SQL, (as_of.isoformat(), property_code, property_code)
+            DECIDING_SQL, (as_of.isoformat(), as_of.isoformat(), property_code, property_code)
         ):
             end_date = date.fromisoformat(row["end_date"])
             notice_days = int(row["notice_days"])

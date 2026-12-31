@@ -66,6 +66,27 @@ def test_apply_reports_the_version(database: Database) -> None:
     assert current_version(database) == len(MIGRATIONS)
 
 
+def _legacy_lease(old: Database) -> None:
+    old.execute(
+        "INSERT INTO properties (code, name, street, city, country_code, "
+        "created_at, updated_at) "
+        "VALUES ('P1', 'Depot', 'Main', 'Springfield', 'US', 'now', 'now')"
+    )
+    old.execute(
+        "INSERT INTO units (property_id, code, area_milli_sqm, status, market_rent_cents, "
+        "created_at, updated_at) VALUES (1, 'A', 100000, 'vacant', 1000, 'now', 'now')"
+    )
+    old.execute(
+        "INSERT INTO parties (code, legal_name, created_at, updated_at) "
+        "VALUES ('T', 'Acme', 'now', 'now')"
+    )
+    old.execute(
+        "INSERT INTO leases (code, unit_id, party_id, status, start_date, proration_basis, "
+        "base_rent_cents, created_at, updated_at) "
+        "VALUES ('L-1', 1, 1, 'active', '2026-01-01', 'actual_actual', 100000, 'now', 'now')"
+    )
+
+
 def test_migrating_a_version_22_book_preserves_the_issued_invoice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -75,24 +96,7 @@ def test_migrating_a_version_22_book_preserves_the_issued_invoice(
         with monkeypatch.context() as patch:
             patch.setattr(migrations, "MIGRATIONS", MIGRATIONS[:22])
             assert apply_migrations(old) == 22
-        old.execute(
-            "INSERT INTO properties (code, name, street, city, country_code, "
-            "created_at, updated_at) "
-            "VALUES ('P1', 'Depot', 'Main', 'Springfield', 'US', 'now', 'now')"
-        )
-        old.execute(
-            "INSERT INTO units (property_id, code, area_milli_sqm, status, market_rent_cents, "
-            "created_at, updated_at) VALUES (1, 'A', 100000, 'vacant', 1000, 'now', 'now')"
-        )
-        old.execute(
-            "INSERT INTO parties (code, legal_name, created_at, updated_at) "
-            "VALUES ('T', 'Acme', 'now', 'now')"
-        )
-        old.execute(
-            "INSERT INTO leases (code, unit_id, party_id, status, start_date, proration_basis, "
-            "base_rent_cents, created_at, updated_at) "
-            "VALUES ('L', 1, 1, 'active', '2026-01-01', 'actual_actual', 100000, 'now', 'now')"
-        )
+        _legacy_lease(old)
         old.execute(
             "INSERT INTO invoices (number, lease_id, period_start, period_end, "
             "issue_date, due_date, "
@@ -107,7 +111,7 @@ def test_migrating_a_version_22_book_preserves_the_issued_invoice(
     try:
         assert apply_migrations(reopened) == len(MIGRATIONS)
         assert reopened.scalar("SELECT tax_rate_bp FROM leases") is None
-        assert dict(reopened.query("SELECT * FROM invoices")[0]) == before
+        assert dict(reopened.query("SELECT * FROM invoices")[0]) == {**before, "cam_pool_id": None}
         assert apply_migrations(reopened) == len(MIGRATIONS)
     finally:
         reopened.close()
@@ -221,8 +225,15 @@ def test_upgrade_recovers_void_and_deleted_match_only_from_evidence(
 ) -> None:
     with monkeypatch.context() as old:
         old.setattr(migrations, "MIGRATIONS", MIGRATIONS[:23])
-        book = Book(tmp_path / "legacy.db", monkeypatch)
-        book.lease()
+        book = Book(tmp_path / "legacy.db", monkeypatch, seed=False)
+        # The current CLI works against the current views. Seed the old schema directly.
+        with Database.open(book.path) as legacy:
+            apply_migrations(legacy)
+            _legacy_lease(legacy)
+            legacy.execute(
+                "INSERT INTO charge_codes(code,name,kind,taxable,allocation_basis,created_at) "
+                "VALUES ('RENT','Rent','rent',0,'area','now')"
+            )
     with Database.open(book.path) as db:
         assert current_version(db) == 23
         db.execute("""

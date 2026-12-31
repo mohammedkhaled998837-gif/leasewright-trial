@@ -68,7 +68,7 @@ def abatement_lines(
                     description=f"Rent abatement: {abatement.reason}",
                     period=overlap,
                     amount_cents=-abated,
-                    taxable=False,
+                    taxable=line.taxable,
                     source=ABATEMENT_SOURCE,
                 )
             )

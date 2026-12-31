@@ -9,7 +9,6 @@ one query per side so the two numbers cannot disagree about which leases exist.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
 
 from leasewright.errors import RuleViolation
 from leasewright.models.enums import CamPoolStatus, ChargeKind, InvoiceStatus
@@ -57,23 +56,23 @@ class CamReconciliationService(AuditedComponent):
         pool = CamPoolStore(self._database, self._audit).get(pool_id)
         if pool.status is CamPoolStatus.DRAFT:
             raise RuleViolation(f"pool {pool.name} has not been allocated yet", pool_id=pool.id)
-        year_start = date(pool.fiscal_year, 1, 1)
-        year_end = date(pool.fiscal_year, 12, 31)
+        period = CamPoolStore(self._database, self._audit).fiscal_period(pool)
         billed = {
             row["lease_id"]: int(row["billed"])
             for row in self._database.query(
                 "SELECT i.lease_id, COALESCE(sum(il.amount_cents), 0) AS billed "
                 "FROM invoice_lines il JOIN invoices i ON i.id = il.invoice_id "
                 "JOIN charge_codes c ON c.id = il.charge_code_id "
-                "WHERE c.kind = ? AND i.status != ? AND i.period_start >= ? "
+                "WHERE c.kind = ? AND i.cam_pool_id IS NULL AND i.status != ? "
+                "AND i.period_start >= ? "
                 "AND i.period_end <= ? AND i.lease_id IN ("
                 "SELECT lease_id FROM cam_allocations WHERE pool_id = ?) "
                 "GROUP BY i.lease_id",
                 (
                     ChargeKind.CAM.value,
                     InvoiceStatus.VOID.value,
-                    year_start.isoformat(),
-                    year_end.isoformat(),
+                    period.start.isoformat(),
+                    period.end.isoformat(),
                     pool_id,
                 ),
             )
@@ -90,8 +89,9 @@ class CamReconciliationService(AuditedComponent):
         applied = {
             row["lease_id"]: int(row["applied"])
             for row in self._database.query(
-                "SELECT lease_id, COALESCE(sum(amount_cents), 0) AS applied FROM cam_true_ups "
-                "WHERE pool_id = ? GROUP BY lease_id",
+                "SELECT t.lease_id, sum(t.amount_cents) AS applied FROM cam_true_ups t "
+                "JOIN invoices i ON i.id=t.invoice_id "
+                "WHERE t.pool_id = ? AND i.status!='void' GROUP BY t.lease_id",
                 (pool_id,),
             )
         }

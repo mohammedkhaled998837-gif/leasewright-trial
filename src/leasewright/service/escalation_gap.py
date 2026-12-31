@@ -12,19 +12,13 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.reports import ReportService
 from leasewright.wiring import AuditedComponent
 
-RUNNING_SQL = (
-    "SELECT l.id AS lease_id, l.code AS lease_code, pt.legal_name AS tenant, "
-    "p.code AS property_code, u.code AS unit_code, l.base_rent_cents, l.end_date "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-    "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
-    "AND (l.end_date IS NULL OR l.end_date >= ?) AND (? IS NULL OR p.code = ?) "
-    "ORDER BY p.code, l.code"
+SCHEDULED_SQL = (
+    "SELECT DISTINCT l.code FROM lease_escalations e JOIN tenancies l ON l.id=e.lease_id "
+    "WHERE e.effective_date BETWEEN ? AND l.through_date"
 )
-
-SCHEDULED_SQL = "SELECT DISTINCT lease_id FROM lease_escalations WHERE effective_date >= ?"
 
 
 @dataclass(frozen=True)
@@ -61,27 +55,28 @@ class EscalationGapService(AuditedComponent):
     def rows(
         self, *, as_of: date, property_code: str | None = None
     ) -> tuple[list[GapRow], GapTotal]:
-        day = as_of.isoformat()
-        running = self._database.query(RUNNING_SQL, (day, day, property_code, property_code))
-        scheduled = {int(row["lease_id"]) for row in self._database.query(SCHEDULED_SQL, (day,))}
+        running = ReportService(self._database, self._audit).rent_roll(
+            as_of=as_of, property_code=property_code
+        )
+        scheduled = {
+            row["code"] for row in self._database.query(SCHEDULED_SQL, (as_of.isoformat(),))
+        }
         gaps = [
             GapRow(
-                lease_code=row["lease_code"],
-                tenant=row["tenant"],
-                property_code=row["property_code"],
-                unit_code=row["unit_code"],
-                rent_cents=int(row["base_rent_cents"]),
-                ends_on=None
-                if row["end_date"] is None
-                else date.fromisoformat(str(row["end_date"])),
+                row.lease_code,
+                row.tenant,
+                row.property_code,
+                row.unit_code,
+                row.rent_cents,
+                row.end_date,
             )
             for row in running
-            if int(row["lease_id"]) not in scheduled
+            if row.lease_code not in scheduled
         ]
         total = GapTotal(
             leases=len(running),
             flat_leases=len(gaps),
-            rent_cents=sum(int(row["base_rent_cents"]) for row in running),
+            rent_cents=sum(row.rent_cents for row in running),
             flat_rent_cents=sum(item.rent_cents for item in gaps),
         )
         return sorted(gaps, key=lambda item: (-item.rent_cents, item.lease_code)), total

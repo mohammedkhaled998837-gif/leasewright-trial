@@ -22,11 +22,11 @@ EXPIRING_SQL = (
     "p.code AS property_code, cc.code AS charge_code, cc.name AS charge_name, "
     "lc.amount_cents, lc.frequency, lc.end_date "
     "FROM lease_charges lc JOIN charge_codes cc ON cc.id = lc.charge_code_id "
-    "JOIN leases l ON l.id = lc.lease_id "
+    "JOIN tenancies l ON l.id = lc.lease_id "
     "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
     "WHERE cc.kind = ? AND lc.end_date IS NOT NULL AND lc.end_date >= ? AND lc.end_date <= ? "
-    "AND l.status IN ('active', 'holdover') AND (? IS NULL OR p.code = ?) "
+    "AND ? BETWEEN l.start_date AND l.through_date AND (? IS NULL OR p.code = ?) "
     "ORDER BY lc.end_date, p.code, l.code"
 )
 
@@ -87,6 +87,7 @@ class InsuranceExpiryService(AuditedComponent):
                 ChargeKind.INSURANCE.value,
                 from_date.isoformat(),
                 to_date.isoformat(),
+                as_of.isoformat(),
                 property_code,
                 property_code,
             ),

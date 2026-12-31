@@ -31,7 +31,7 @@ def cam_true_ups(app: AppContext, pool_id: int | None, lease_code: str | None) -
                 row.pool_name,
                 str(row.fiscal_year),
                 row.lease_code,
-                row.invoice_number,
+                row.invoice_number + (" (void)" if row.voided else ""),
                 money_column(row.amount_cents),
             ]
             for row in rows

@@ -18,11 +18,12 @@ from leasewright.store.deposits import DepositStore
 from leasewright.wiring import AuditedComponent
 
 ENDED_SQL = (
-    "SELECT l.id AS lease_id, l.code AS lease_code, l.status, l.end_date, l.terminated_on, "
+    "SELECT l.id AS lease_id, l.code AS lease_code, l.status, l.last_day AS "
+    "end_date, l.terminated_on, "
     "p.code AS property_code, u.code AS unit_code, pt.legal_name AS tenant "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('terminated', 'expired') AND (? IS NULL OR p.code = ?) "
+    "WHERE l.last_day <= ? AND (? IS NULL OR p.code = ?) "
     "ORDER BY COALESCE(l.terminated_on, l.end_date), l.code"
 )
 
@@ -97,8 +98,10 @@ class DepositReturnService(AuditedComponent):
     def rows(self, *, as_of: date, property_code: str | None = None) -> list[DepositReturnRow]:
         deposits = DepositStore(self._database, self._audit)
         found: list[DepositReturnRow] = []
-        for lease in self._database.query(ENDED_SQL, (property_code, property_code)):
-            held = deposits.ledger(int(lease["lease_id"])).held_cents
+        for lease in self._database.query(
+            ENDED_SQL, (as_of.isoformat(), property_code, property_code)
+        ):
+            held = deposits.ledger(int(lease["lease_id"]), as_of=as_of).balance_cents
             if held <= 0:
                 continue
             ended_on = date.fromisoformat(lease["terminated_on"] or lease["end_date"])

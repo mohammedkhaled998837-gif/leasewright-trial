@@ -71,13 +71,13 @@ def cam_create(
 @click.option("--as-of", "as_of", default=None, type=click.DateTime(formats=["%Y-%m-%d"]))
 @click.option(
     "--basis",
-    default=AllocationBasis.AREA.value,
-    show_default=True,
+    default=None,
+    help="Defaults to the CAM code allocation basis, then area.",
     type=click.Choice([member.value for member in AllocationBasis]),
 )
 @pass_app
 def cam_allocate(
-    app: AppContext, pool_id: int, as_of: datetime | None, basis: str
+    app: AppContext, pool_id: int, as_of: datetime | None, basis: str | None
 ) -> tuple[int, str]:
     """Spread a pool across the leases in force on a date."""
     target = app.day_of(as_of)
@@ -211,15 +211,16 @@ GROUPS = (cam_group,)
 @pass_app
 def cam_close(app: AppContext, pool_id: int, note: str | None) -> tuple[int, str]:
     """Close a pool's year once every difference has been billed or credited."""
-    rows = CamReconciliationService(app.database, app.audit).reconcile(pool_id)
-    outstanding = [row for row in rows.rows if row.difference_cents]
-    if outstanding:
-        described = ", ".join(row.lease_code for row in outstanding)
-        raise RuleViolation(
-            f"{len(outstanding)} lease(s) still have a CAM difference: {described}",
-            pool_id=pool_id,
-        )
-    pool = CamPoolStore(app.database, app.audit).close(pool_id, note=note, **app.stamp_kwargs())
+    with app.database.transaction():
+        rows = CamReconciliationService(app.database, app.audit).reconcile(pool_id)
+        outstanding = [row for row in rows.rows if row.difference_cents]
+        if outstanding:
+            described = ", ".join(row.lease_code for row in outstanding)
+            raise RuleViolation(
+                f"{len(outstanding)} lease(s) still have a CAM difference: {described}",
+                pool_id=pool_id,
+            )
+        pool = CamPoolStore(app.database, app.audit).close(pool_id, note=note, **app.stamp_kwargs())
     text = key_values(
         [
             ("pool", pool.name),

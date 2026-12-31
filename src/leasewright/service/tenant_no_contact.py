@@ -16,9 +16,9 @@ from leasewright.wiring import AuditedComponent
 NO_CONTACT_SQL = (
     "SELECT pt.code AS party_code, pt.legal_name, l.code AS lease_code, p.code AS property_code, "
     "l.base_rent_cents "
-    "FROM leases l JOIN parties pt ON pt.id = l.party_id "
+    "FROM tenancies l JOIN parties pt ON pt.id = l.party_id "
     "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-    "WHERE l.status IN ('active', 'holdover') "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
     "AND (pt.email IS NULL OR trim(pt.email) = '') "
     "AND (pt.phone IS NULL OR trim(pt.phone) = '') "
     "ORDER BY p.code, pt.code"
@@ -49,7 +49,7 @@ class TenantNoContactService(AuditedComponent):
     """One query over the running leases joined to a tenant with no contact details."""
 
     def rows(self, *, as_of: date) -> tuple[list[NoContactRow], NoContactTotal]:
-        found = self._database.query(NO_CONTACT_SQL)
+        found = self._database.query(NO_CONTACT_SQL, (as_of.isoformat(),))
         rows = [
             NoContactRow(
                 party_code=str(row["party_code"]),
@@ -62,8 +62,7 @@ class TenantNoContactService(AuditedComponent):
         ]
         running = int(
             self._database.scalar(
-                "SELECT count(*) FROM leases WHERE status IN ('active', 'holdover') "
-                "AND start_date <= ?",
+                "SELECT count(*) FROM tenancies WHERE ? BETWEEN start_date AND through_date",
                 (as_of.isoformat(),),
             )
             or 0

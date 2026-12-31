@@ -19,7 +19,8 @@ EXPIRY_SQL = (
     "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = g.party_id "
     "WHERE g.expires_on IS NOT NULL AND l.end_date IS NOT NULL "
-    "AND l.status IN ('active', 'holdover', 'draft') "
+    "AND (l.status='draft' OR l.id IN (SELECT id FROM tenancies "
+    "WHERE ? BETWEEN start_date AND through_date)) "
     "ORDER BY p.code, l.code"
 )
 
@@ -57,7 +58,7 @@ class GuaranteeExpiryGapService(AuditedComponent):
     """One query over the guarantees that expire and the terms they sit on."""
 
     def rows(self, *, as_of: date) -> tuple[list[GuaranteeExpiryRow], GuaranteeExpiryTotal]:
-        found = self._database.query(EXPIRY_SQL)
+        found = self._database.query(EXPIRY_SQL, (as_of.isoformat(),))
         rows = [
             GuaranteeExpiryRow(
                 lease_code=str(row["lease_code"]),

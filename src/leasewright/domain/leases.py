@@ -93,7 +93,11 @@ def check_termination(lease: Lease, terminated_on: date) -> None:
             lease_code=lease.code,
             start_date=lease.start_date.isoformat(),
         )
-    if lease.end_date is not None and terminated_on > lease.end_date:
+    if (
+        lease.status is not LeaseStatus.HOLDOVER
+        and lease.end_date is not None
+        and terminated_on > lease.end_date
+    ):
         raise RuleViolation(
             f"lease {lease.code} already ends on {lease.end_date}; nothing to terminate",
             lease_code=lease.code,

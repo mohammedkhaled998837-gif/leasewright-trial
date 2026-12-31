@@ -130,6 +130,7 @@ def invoice_credit_note(
     credited = store.adjust(
         record.id,
         amount_cents=-amount_cents,
+        source="credit_note",
         reason=reason,
         **app.stamp_kwargs(),
     )

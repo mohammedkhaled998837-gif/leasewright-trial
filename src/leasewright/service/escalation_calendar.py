@@ -24,12 +24,13 @@ from leasewright.store.lease_terms import EscalationStore
 from leasewright.wiring import AuditedComponent
 
 STEPPING_SQL = (
-    "SELECT l.id AS lease_id, l.code AS lease_code, l.start_date, l.end_date, l.base_rent_cents, "
+    "SELECT l.id AS lease_id, l.code AS lease_code, l.start_date, l.last_day "
+    "AS end_date, l.base_rent_cents, "
     "p.code AS property_code, pt.legal_name AS tenant "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
-    "AND (l.end_date IS NULL OR l.end_date >= ?) AND (? IS NULL OR p.code = ?) "
+    "WHERE l.start_date <= ? "
+    "AND l.through_date >= ? AND (? IS NULL OR p.code = ?) "
     "ORDER BY p.code, l.code"
 )
 

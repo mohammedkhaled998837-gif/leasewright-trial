@@ -74,7 +74,7 @@ def report_coverage(  # noqa: PLR0911 - one return per output shape
                     item.tenant,
                     str(item.leases),
                     str(item.thin),
-                    f"{item.thinnest_months_bp / 100:.1f} m",
+                    f"{item.thinnest_months_bp / 10_000:.1f} m",
                     money_column(item.rent_cents),
                 ]
                 for item in tenants

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from datetime import date
 
+from leasewright.calendar_math import Period
 from leasewright.domain.cam import AllocationResult, Participant, compute_allocation
+from leasewright.domain.percentage_rent import lease_year_for
 from leasewright.errors import Conflict, NotFound, RuleViolation, UnusableInput
 from leasewright.models.enums import AllocationBasis, CamPoolStatus
 from leasewright.models.money_docs import CamAllocation, CamPool
 from leasewright.store.base import as_optional_text, require_row
+from leasewright.store.portfolio import PropertyStore
 from leasewright.wiring import AuditedComponent
 
 
@@ -152,16 +155,30 @@ class CamPoolStore(AuditedComponent):
         rows = self._database.query(
             "SELECT l.id AS lease_id, u.area_milli_sqm FROM cam_pools p "
             "JOIN units u ON u.property_id = p.property_id "
-            "JOIN leases l ON l.unit_id = u.id "
-            "WHERE p.id = ? AND l.status IN ('active', 'holdover') "
-            "AND l.start_date <= ? AND (l.end_date IS NULL OR l.end_date >= ?) "
+            "JOIN tenancies l ON l.unit_id = u.id "
+            "WHERE p.id = ? AND ? BETWEEN l.start_date AND l.through_date "
             "ORDER BY l.id",
-            (pool_id, as_of.isoformat(), as_of.isoformat()),
+            (pool_id, as_of.isoformat()),
         )
         return [
             Participant(lease_id=row["lease_id"], area_milli_sqm=row["area_milli_sqm"])
             for row in rows
         ]
+
+    def fiscal_period(self, pool: CamPool) -> Period:
+        """The pool year begins in the property's start month of the named year."""
+        owner = PropertyStore(self._database, self._audit).get(pool.property_id)
+        first = date(pool.fiscal_year, owner.fiscal_year_start_month, 1)
+        return lease_year_for(first, first.month)
+
+    def default_basis(self) -> AllocationBasis:
+        """An explicit pool choice wins. Without a CAM code, keep the area default."""
+        rows = self._database.query(
+            "SELECT DISTINCT allocation_basis FROM charge_codes WHERE kind='cam'"
+        )
+        if len(rows) > 1:
+            raise RuleViolation("CAM codes use different bases; specify --basis")
+        return AllocationBasis(rows[0]["allocation_basis"]) if rows else AllocationBasis.AREA
 
     def allocate(
         self,
@@ -170,14 +187,19 @@ class CamPoolStore(AuditedComponent):
         actor: str,
         occurred_at: str,
         as_of: date,
-        basis: AllocationBasis | str = AllocationBasis.AREA,
+        basis: AllocationBasis | str | None = None,
         caps: dict[int, int] | None = None,
     ) -> AllocationResult:
         """Compute and store the pool's allocations, replacing any previous run."""
-        chosen = AllocationBasis.coerce(basis, field="basis")
+
         caps_by_lease = caps or {}
         with self._database.transaction():
             pool = self.get(pool_id)
+            chosen = (
+                self.default_basis()
+                if basis is None
+                else AllocationBasis.coerce(basis, field="basis")
+            )
             if pool.status is CamPoolStatus.CLOSED:
                 raise RuleViolation(
                     f"pool {pool.name} is closed and cannot be re-allocated", pool_id=pool.id

@@ -320,7 +320,8 @@ def report_cash(
             ("net billed", money_column(position.net_billed_cents)),
             ("collected", money_column(position.collected_cents)),
             ("refunded", money_column(position.refunded_cents)),
-            ("still uncollected", money_column(position.uncollected_cents)),
+            ("net tax", money_column(position.tax_cents)),
+            ("still uncollected (including tax)", money_column(position.uncollected_cents)),
             ("paid to the owner", money_column(position.distributed_cents)),
             ("still undistributed", money_column(position.undistributed_cents)),
             ("deposits held", money_column(position.deposits_held_cents)),
@@ -360,7 +361,11 @@ def report_owner_statement(
             ("credited", money_column(statement.credited_cents)),
             ("written off", money_column(statement.written_off_cents)),
             ("collected", money_column(statement.collected_cents)),
-            ("still uncollected this period", money_column(statement.uncollected_cents)),
+            ("net tax", money_column(statement.tax_cents)),
+            (
+                "still uncollected this period (including tax)",
+                money_column(statement.uncollected_cents),
+            ),
             ("arrears to date", money_column(statement.arrears_cents)),
             ("deposits held", money_column(statement.deposits_held_cents)),
             ("paid to the owner", money_column(statement.distributed_cents)),
@@ -375,5 +380,7 @@ def report_owner_statement(
         ],
     )
     return EXIT_ANSWERED, choose(
-        app.json_mode, statement, section(head, detail or "nothing billed in this period")
+        app.json_mode,
+        {**asdict(statement), "uncollected_cents": statement.uncollected_cents},
+        section(head, detail or "nothing billed in this period"),
     )

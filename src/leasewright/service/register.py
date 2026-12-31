@@ -39,6 +39,7 @@ class RegisterRow:
     tax_cents: Cents
     total_cents: Cents
     outstanding_cents: Cents
+    window_outstanding_cents: Cents | None = None
 
 
 @dataclass(frozen=True)
@@ -51,18 +52,19 @@ class RegisterTotal:
 
 
 class RegisterService(AuditedComponent):
-    """One grouped query: the register is the invoice table read by month."""
+    """The same register at the month ends and at the end of the window."""
 
     def register(
         self, *, from_date: date, to_date: date, property_code: str | None = None
     ) -> list[RegisterRow]:
-        rows = movements(
-            self._database,
-            REGISTER_SQL,
-            (from_date.isoformat(), to_date.isoformat(), property_code, property_code),
-            through=to_date,
-            monthly=True,
-        )
+        window = (from_date.isoformat(), to_date.isoformat(), property_code, property_code)
+        # The monthly column closes each month independently. A later payment
+        # in the same window changes the footer but never reopens a month.
+        rows = movements(self._database, REGISTER_SQL, window, through=to_date, monthly=True)
+        closing = {
+            row["month"]: int(row["outstanding"])
+            for row in movements(self._database, REGISTER_SQL, window, through=to_date)
+        }
         return [
             RegisterRow(
                 month=row["month"],
@@ -71,6 +73,7 @@ class RegisterService(AuditedComponent):
                 tax_cents=int(row["tax"]),
                 total_cents=int(row["total"]),
                 outstanding_cents=int(row["outstanding"]),
+                window_outstanding_cents=closing[row["month"]],
             )
             for row in rows
         ]
@@ -82,5 +85,10 @@ class RegisterService(AuditedComponent):
             subtotal_cents=sum(row.subtotal_cents for row in rows),
             tax_cents=sum(row.tax_cents for row in rows),
             total_cents=sum(row.total_cents for row in rows),
-            outstanding_cents=sum(row.outstanding_cents for row in rows),
+            outstanding_cents=sum(
+                row.window_outstanding_cents
+                if row.window_outstanding_cents is not None
+                else row.outstanding_cents
+                for row in rows
+            ),
         )

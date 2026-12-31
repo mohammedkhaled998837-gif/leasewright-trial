@@ -184,13 +184,13 @@ class ReportService(AuditedComponent):
             "SELECT p.code AS property_code, u.code AS unit_code, l.code AS lease_code, "
             "pt.legal_name AS tenant, u.area_milli_sqm, l.base_rent_cents, l.deposit_cents, "
             "l.start_date, l.end_date, l.status, l.id AS lease_id, l.proration_basis "
-            "FROM leases l JOIN units u ON u.id = l.unit_id "
+            "FROM tenancies l JOIN units u ON u.id = l.unit_id "
             "JOIN properties p ON p.id = u.property_id "
             "JOIN parties pt ON pt.id = l.party_id "
-            "WHERE l.status IN ('active', 'holdover') AND (? IS NULL OR p.code = ?) "
-            "AND l.start_date <= ? AND (l.end_date IS NULL OR l.end_date >= ?) "
+            "WHERE (? IS NULL OR p.code = ?) "
+            "AND ? BETWEEN l.start_date AND l.through_date "
             "ORDER BY p.code, u.code",
-            (property_code, property_code, as_of.isoformat(), as_of.isoformat()),
+            (property_code, property_code, as_of.isoformat()),
         )
         if not rows:
             return []
@@ -213,7 +213,9 @@ class ReportService(AuditedComponent):
                     end_date=None
                     if row["end_date"] is None
                     else date.fromisoformat(row["end_date"]),
-                    status=row["status"],
+                    status="holdover"
+                    if row["end_date"] and row["end_date"] < as_of.isoformat()
+                    else "active",
                 )
             )
         return result
@@ -224,7 +226,8 @@ class ReportService(AuditedComponent):
         # The placeholders carry the values; only the placeholder count is built
         # here, so nothing from outside can reach the statement text.
         lease_rows = self._database.query(
-            f"SELECT id, code, start_date, end_date, base_rent_cents FROM leases "  # noqa: S608
+            "SELECT id, code, start_date, last_day AS end_date, "  # noqa: S608
+            "base_rent_cents FROM tenancies "
             f"WHERE id IN ({placeholders})",
             lease_ids,
         )
@@ -326,54 +329,44 @@ class ReportService(AuditedComponent):
 
     def occupancy(self, *, as_of: date, property_code: str | None = None) -> list[OccupancyRow]:
         """Per property: units, let units, area and the rent they carry."""
+        roll = self.rent_roll(as_of=as_of, property_code=property_code)
+        rents: dict[str, int] = {}
+        occupied: dict[str, dict[str, int]] = {}
+        for line in roll:
+            code = line.property_code
+            rents[code] = rents.get(code, 0) + line.rent_cents
+            occupied.setdefault(code, {})[line.unit_code] = line.area_milli_sqm
         rows = self._database.query(
             "SELECT p.code AS property_code, count(u.id) AS units, "
             "COALESCE(sum(u.area_milli_sqm), 0) AS area, "
-            "COALESCE(sum(u.market_rent_cents), 0) AS market_rent, "
-            "(SELECT count(DISTINCT u2.id) FROM units u2 JOIN leases l2 ON l2.unit_id = u2.id "
-            " WHERE u2.property_id = p.id AND l2.status IN ('active', 'holdover') "
-            " AND l2.start_date <= ? AND (l2.end_date IS NULL OR l2.end_date >= ?)) "
-            " AS occupied_units, "
-            "(SELECT COALESCE(sum(u3.area_milli_sqm), 0) FROM units u3 "
-            " WHERE u3.id IN (SELECT l3.unit_id FROM leases l3 WHERE l3.status IN "
-            " ('active', 'holdover') AND l3.start_date <= ? "
-            " AND (l3.end_date IS NULL OR l3.end_date >= ?)) "
-            " AND u3.property_id = p.id) AS occupied_area, "
-            "(SELECT COALESCE(sum(l4.base_rent_cents), 0) FROM leases l4 "
-            " JOIN units u4 ON u4.id = l4.unit_id WHERE u4.property_id = p.id "
-            " AND l4.status IN ('active', 'holdover') AND l4.start_date <= ? "
-            " AND (l4.end_date IS NULL OR l4.end_date >= ?)) AS contracted_rent "
+            "COALESCE(sum(u.market_rent_cents), 0) AS market_rent "
             "FROM properties p LEFT JOIN units u ON u.property_id = p.id "
-            "WHERE (? IS NULL OR p.code = ?) "
-            "GROUP BY p.id, p.code ORDER BY p.code",
-            (
-                as_of.isoformat(),
-                as_of.isoformat(),
-                as_of.isoformat(),
-                as_of.isoformat(),
-                as_of.isoformat(),
-                as_of.isoformat(),
-                property_code,
-                property_code,
-            ),
+            "WHERE (? IS NULL OR p.code = ?) GROUP BY p.id, p.code ORDER BY p.code",
+            (property_code, property_code),
         )
-        return [
-            OccupancyRow(
-                property_code=row["property_code"],
-                units=int(row["units"]),
-                occupied_units=int(row["occupied_units"]),
-                area_milli_sqm=int(row["area"]),
-                occupied_area_milli_sqm=int(row["occupied_area"]),
-                contracted_rent_cents=int(row["contracted_rent"]),
-                market_rent_cents=int(row["market_rent"]),
-                unit_occupancy_bp=_share(int(row["occupied_units"]), int(row["units"])),
-                area_occupancy_bp=_share(int(row["occupied_area"]), int(row["area"])),
-                vacant_area_milli_sqm=max(int(row["area"]) - int(row["occupied_area"]), 0),
-                rent_gap_cents=max(int(row["market_rent"]) - int(row["contracted_rent"]), 0),
-                rent_per_sqm_cents=_per_sqm(int(row["contracted_rent"]), int(row["occupied_area"])),
+        result = []
+        for row in rows:
+            code = row["property_code"]
+            units = occupied.get(code, {})
+            area = sum(units.values())
+            rent = rents.get(code, 0)
+            result.append(
+                OccupancyRow(
+                    property_code=row["property_code"],
+                    units=int(row["units"]),
+                    occupied_units=len(units),
+                    area_milli_sqm=int(row["area"]),
+                    occupied_area_milli_sqm=area,
+                    contracted_rent_cents=rent,
+                    market_rent_cents=int(row["market_rent"]),
+                    unit_occupancy_bp=_share(len(units), int(row["units"])),
+                    area_occupancy_bp=_share(area, int(row["area"])),
+                    vacant_area_milli_sqm=max(int(row["area"]) - area, 0),
+                    rent_gap_cents=max(int(row["market_rent"]) - rent, 0),
+                    rent_per_sqm_cents=_per_sqm(rent, area),
+                )
             )
-            for row in rows
-        ]
+        return result
 
     def escalation_forecast(self, *, as_of: date, months: int = 12) -> list[ForecastRow]:
         """Rent changes due in the next ``months`` months, with both amounts."""
@@ -381,8 +374,9 @@ class ReportService(AuditedComponent):
         rows = self._database.query(
             "SELECT l.id AS lease_id, l.code AS lease_code, pt.legal_name AS tenant, "
             "e.effective_date, e.kind FROM lease_escalations e "
-            "JOIN leases l ON l.id = e.lease_id JOIN parties pt ON pt.id = l.party_id "
-            "WHERE l.status IN ('active', 'holdover') AND e.effective_date > ? "
+            "JOIN tenancies l ON l.id = e.lease_id JOIN parties pt ON pt.id = l.party_id "
+            "WHERE e.effective_date BETWEEN l.start_date AND l.through_date "
+            "AND e.effective_date > ? "
             "AND e.effective_date <= ? ORDER BY e.effective_date, l.code",
             (as_of.isoformat(), horizon.isoformat()),
         )

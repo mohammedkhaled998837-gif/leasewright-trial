@@ -19,11 +19,11 @@ EXPIRING_SQL = (
     "u.code AS unit_code, l.end_date, l.notice_days, l.base_rent_cents, "
     "(SELECT count(*) FROM lease_options o WHERE o.lease_id = l.id AND o.status = 'open') "
     "AS open_options "
-    "FROM leases l "
+    "FROM tenancies l "
     "JOIN parties pt ON pt.id = l.party_id "
     "JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.end_date IS NOT NULL "
+    "WHERE ? BETWEEN l.start_date AND l.through_date AND l.end_date IS NOT NULL "
     "AND l.end_date >= ? AND l.end_date <= ? "
     "AND (? IS NULL OR p.code = ?) "
     "ORDER BY l.end_date, l.code"
@@ -59,7 +59,14 @@ class ExpiringService(AuditedComponent):
             raise UnusableInput("the window must be at least one day", field="within_days")
         horizon = as_of + timedelta(days=within_days)
         rows = self._database.query(
-            EXPIRING_SQL, (as_of.isoformat(), horizon.isoformat(), property_code, property_code)
+            EXPIRING_SQL,
+            (
+                as_of.isoformat(),
+                as_of.isoformat(),
+                horizon.isoformat(),
+                property_code,
+                property_code,
+            ),
         )
         return [
             ExpiringRow(

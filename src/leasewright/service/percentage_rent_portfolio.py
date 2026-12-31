@@ -18,11 +18,11 @@ TERMS_SQL = (
     "SELECT l.id AS lease_id, l.code AS lease_code, pt.legal_name AS tenant, "
     "p.code AS property_code, t.lease_year_start_month AS start_month "
     "FROM percentage_rent_terms t "
-    "JOIN leases l ON l.id = t.lease_id "
+    "JOIN tenancies l ON l.id = t.lease_id "
     "JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('active', 'holdover') "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
     "ORDER BY p.code, l.code"
 )
 
@@ -49,7 +49,7 @@ class PercentageRentPortfolioService(AuditedComponent):
     def rows(self, *, day: date) -> list[PortfolioRow]:
         store = PercentageRentStore(self._database, self._audit)
         found: list[PortfolioRow] = []
-        for row in self._database.query(TERMS_SQL):
+        for row in self._database.query(TERMS_SQL, (day.isoformat(),)):
             assessment = store.assess(int(row["lease_id"]), day=day, known_on=day)
             found.append(
                 PortfolioRow(

@@ -12,19 +12,11 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.reports import ReportService
 from leasewright.wiring import AuditedComponent
 
 BASIS_POINTS = 10_000
 TOP_SIZES = (1, 3, 5)
-
-RUNNING_SQL = (
-    "SELECT pt.legal_name AS tenant, l.code AS lease_code, l.base_rent_cents "
-    "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-    "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
-    "AND (l.end_date IS NULL OR l.end_date >= ?) AND (? IS NULL OR p.code = ?) "
-    "ORDER BY pt.legal_name, l.code"
-)
 
 
 @dataclass(frozen=True)
@@ -88,10 +80,10 @@ class TenantConcentrationService(AuditedComponent):
     """One query over the running roll, added up per tenant."""
 
     def rows(self, *, as_of: date, property_code: str | None = None) -> list[tuple[str, Cents]]:
-        found = self._database.query(
-            RUNNING_SQL, (as_of.isoformat(), as_of.isoformat(), property_code, property_code)
+        roll = ReportService(self._database, self._audit).rent_roll(
+            as_of=as_of, property_code=property_code
         )
-        return [(row["tenant"], int(row["base_rent_cents"])) for row in found]
+        return [(row.tenant, row.rent_cents) for row in roll]
 
     def build(
         self, *, as_of: date, property_code: str | None = None

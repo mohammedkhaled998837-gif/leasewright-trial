@@ -177,14 +177,15 @@ def test_the_true_up_is_only_reported_until_it_is_applied(
     assert any("CAM true-up" in reason for reason in reasons)
 
 
-def test_a_lease_with_no_cam_invoice_is_reported_not_adjusted(
+def test_a_lease_with_no_cam_invoice_gets_a_separate_bill(
     pool: tuple[int, Lease], database: Database, audit: AuditTrail
 ) -> None:
     rows = CamTrueUpService(database, audit).true_up(
         pool[0], apply=True, actor="trial", occurred_at=STAMP
     )
-    assert rows[0].applied is False
-    assert rows[0].note == "no CAM invoice to adjust"
+    assert rows[0].applied
+    assert rows[0].difference_cents == 700_000
+    assert CamReconciliationService(database, audit).reconcile(pool[0]).difference_cents == 0
 
 
 def test_an_applied_true_up_clears_the_difference(

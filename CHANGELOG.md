@@ -6,6 +6,36 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-31
+
+### Changed
+
+- "In force on this day" is read from the dates of a lease, not from its status today. CAM shares,
+  the rent roll, occupancy, vacancy and the reports built on them keep their answer for a past day
+  after a tenant has left. Migration 26 adds the shared view.
+- The monthly bill is dated by the lease's billing day.
+- A pool's year and the CAM basis follow the property's fiscal start month and the CAM charge code.
+- `owner-statement` and `report cash` show the net tax, and "still uncollected this period"
+  includes it.
+- `cam reconcile --json` gives the open difference as `true_up_cents` and the settled part as
+  `applied_cents`.
+
+### Added
+
+- `cam true-up --apply` raises a bill of its own, dated that day, for a lease without a CAM
+  invoice in the pool's year, tenants who have left included.
+- `cam true-up` and `lease percentage-rent bill` take `--tax-rate-bp` for a new bill, and say so
+  when a taxable charge found no rate.
+
+### Fixed
+
+- Rent, abatements and percentage rent follow the `--taxable` flag of their charge code. Issued
+  bills stay as they are, and a replacement keeps the flags of the first bill.
+- A voided true-up bill can be replaced. A bill that settled a closed pool can't be voided any more.
+- A termination frees the unit after its last day, and the vacancy reports count from there.
+- `tax-summary` names the months, `deposit-runway` gives months of rent, the register's last line
+  adds up at the end of the window, and `rent-drift` counts a manual correction.
+
 ## [0.16.0] - 2026-12-31
 
 ### Changed

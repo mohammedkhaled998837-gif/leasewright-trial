@@ -17,9 +17,9 @@ MISSING_SQL = (
     "SELECT l.code AS lease_code, p.code AS property_code, l.start_date, l.end_date, "
     "l.base_rent_cents, "
     "(SELECT count(*) FROM lease_escalations e WHERE e.lease_id = l.id) AS steps "
-    "FROM leases l JOIN units u ON u.id = l.unit_id "
+    "FROM tenancies l JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
     "ORDER BY p.code, l.code"
 )
 

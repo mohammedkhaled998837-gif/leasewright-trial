@@ -9,6 +9,7 @@ import click
 from leasewright.calendar_math import Period
 from leasewright.cli import EXIT_ANSWERED, AppContext, pass_app
 from leasewright.cli.lease_cmd import lease_group
+from leasewright.cli.options import SEPARATE_BILL_TAX_OPTION
 from leasewright.cli.render import choose, key_values, money_column
 from leasewright.service.percentage_rent_billing import PercentageRentBillingService
 from leasewright.store.percentage_rent import PercentageRentStore
@@ -126,15 +127,22 @@ def percentage_rent_correct_sales(
     is_flag=True,
     help="Put the adjustment on the tenant's account.",
 )
+@SEPARATE_BILL_TAX_OPTION
 @pass_app
 def percentage_rent_bill(
-    app: AppContext, lease_code: str, day: datetime | None, apply_now: bool
+    app: AppContext,
+    lease_code: str,
+    day: datetime | None,
+    apply_now: bool,
+    tax_rate_bp: int | None,
 ) -> tuple[int, str]:
     """Bill or credit the percentage rent the year's sales imply."""
     result = PercentageRentBillingService(app.database, app.audit).bill(
         lease_code=lease_code,
         day=app.today if day is None else day.date(),
         apply=apply_now,
+        tax_rate_bp=tax_rate_bp,
+        default_tax_rate_bp=app.config.tax_rate_bp,
         **app.stamp_kwargs(),
     )
     text = key_values(

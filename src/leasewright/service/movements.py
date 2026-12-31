@@ -149,7 +149,7 @@ balances AS (
 ),
 documents AS (
     SELECT b.invoice_id AS id,b.number,b.lease_id,b.status,b.period_start,b.period_end,
-           b.issue_date,b.due_date,b.total_cents,i.subtotal_cents,i.tax_cents
+           b.issue_date,b.due_date,b.total_cents,i.subtotal_cents,i.tax_cents,i.cam_pool_id,i.is_percentage
     FROM balances b JOIN base i ON i.id=b.invoice_id
 ),
 adjustments AS (

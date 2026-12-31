@@ -18,11 +18,10 @@ from leasewright.wiring import AuditedComponent
 
 UNIT_LEASES_SQL = (
     "SELECT u.code AS unit_code, p.code AS property_code, l.code AS lease_code, "
-    "l.start_date, l.end_date, l.status, u.market_rent_cents "
+    "l.start_date, l.last_day AS end_date, l.status, u.market_rent_cents "
     "FROM units u "
     "JOIN properties p ON p.id = u.property_id "
-    "LEFT JOIN leases l ON l.unit_id = u.id AND l.status IN ('active', 'holdover', 'expired', "
-    "'terminated') "
+    "LEFT JOIN tenancies l ON l.unit_id = u.id "
     "WHERE (? IS NULL OR p.code = ?) "
     "ORDER BY p.code, u.code, l.start_date"
 )
@@ -30,16 +29,14 @@ UNIT_LEASES_SQL = (
 
 VACANT_UNITS_SQL = (
     "SELECT p.code AS property_code, u.code AS unit_code, l.code AS last_lease, "
-    "l.end_date AS last_end, u.area_milli_sqm, u.market_rent_cents "
-    "FROM units u "
-    "JOIN properties p ON p.id = u.property_id "
-    "LEFT JOIN leases l ON l.id = ("
-    "  SELECT l2.id FROM leases l2 WHERE l2.unit_id = u.id "
-    "  AND l2.status IN ('active', 'holdover', 'expired', 'terminated') "
-    "  ORDER BY COALESCE(l2.end_date, l2.start_date) DESC, l2.id DESC LIMIT 1) "
-    "WHERE NOT EXISTS (SELECT 1 FROM leases l3 WHERE l3.unit_id = u.id "
-    "  AND l3.status IN ('active', 'holdover') AND l3.start_date <= ? "
-    "  AND (l3.end_date IS NULL OR l3.end_date >= ?)) "
+    "l.last_day AS last_end, l.base_rent_cents AS last_rent_cents, "
+    "u.area_milli_sqm, u.market_rent_cents "
+    "FROM units u JOIN properties p ON p.id = u.property_id "
+    "LEFT JOIN tenancies l ON l.id = ("
+    "  SELECT l2.id FROM tenancies l2 WHERE l2.unit_id = u.id AND l2.last_day < ? "
+    "  ORDER BY l2.last_day DESC, l2.id DESC LIMIT 1) "
+    "WHERE NOT EXISTS (SELECT 1 FROM tenancies l3 WHERE l3.unit_id = u.id "
+    "  AND ? BETWEEN l3.start_date AND l3.through_date) "
     "ORDER BY p.code, u.code"
 )
 

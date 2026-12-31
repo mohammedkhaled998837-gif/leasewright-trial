@@ -14,8 +14,8 @@ from leasewright.wiring import AuditedComponent
 CONTACT_SQL = (
     "SELECT pt.code AS party_code, pt.legal_name AS tenant, pt.email, pt.billing_street, "
     "count(l.id) AS leases "
-    "FROM parties pt JOIN leases l ON l.party_id = pt.id "
-    "WHERE l.status IN ('active', 'holdover') "
+    "FROM parties pt JOIN tenancies l ON l.party_id = pt.id "
+    "WHERE ? BETWEEN l.start_date AND l.through_date "
     "GROUP BY pt.id ORDER BY pt.legal_name"
 )
 
@@ -57,7 +57,7 @@ class PartyContactService(AuditedComponent):
     """One query over the tenants and the contact fields a letter needs."""
 
     def rows(self, *, as_of: date) -> tuple[list[ContactRow], ContactTotal]:
-        found = self._database.query(CONTACT_SQL)
+        found = self._database.query(CONTACT_SQL, (as_of.isoformat(),))
         rows = [
             ContactRow(
                 party_code=str(row["party_code"]),
