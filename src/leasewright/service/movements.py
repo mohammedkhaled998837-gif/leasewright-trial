@@ -1,7 +1,8 @@
 """Dated money for reports.
 
 The issue date belongs to the document. For reports by service period the first
-bill uses its covered month. A replacement and every subsequent movement have
+bill uses its covered month. Percentage rent covers a lease year and uses the day
+it was raised. A replacement and every subsequent movement have
 their own posting day. Amounts are signed within each account (bill, cash,
 application, loss). A release preserves both the original match and its return.
 """
@@ -103,7 +104,8 @@ posting_lines AS (
     SELECT il.id,il.invoice_id,il.charge_code_id,il.description,il.period_start,il.period_end,
            il.amount_cents * CASE WHEN m.kind='void' THEN -1 ELSE 1 END AS amount_cents,
            il.taxable,m.kind,m.day,m.posting_day,
-           CASE WHEN m.kind='invoice' AND i.replaces IS NULL THEN il.period_start
+           CASE WHEN m.kind='invoice' AND i.replaces IS NULL AND NOT i.is_percentage
+                THEN il.period_start
                 ELSE m.posting_day END AS line_day
     FROM invoice_lines il JOIN billings m ON m.invoice_id=il.invoice_id
     JOIN base i ON i.id=il.invoice_id WHERE m.kind IN ('invoice','void')

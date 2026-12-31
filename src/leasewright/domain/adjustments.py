@@ -39,7 +39,8 @@ def check_adjustment(
         )
     if new_total < applied_cents:
         raise RuleViolation(
-            "the adjustment would leave the invoice smaller than the payments already applied",
+            "the adjustment would leave the invoice smaller than the payments already applied; "
+            "release one first with payment unapply",
             new_total_cents=new_total,
             applied_cents=applied_cents,
         )

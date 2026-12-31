@@ -23,10 +23,17 @@ All notable changes to this project are documented here. The format follows
 
 - The period of a voided invoice can be billed again. The new invoice has its own number and names
   the one it replaces.
+- `lease percentage-rent correct-sales` replaces a filed sales figure and keeps the earlier one.
 
 ### Fixed
 
 - The final month of a lease is billed, and the unused days are credited when a lease ends early.
+- Percentage rent can be billed when the lease year starts in a month whose rent is already billed. It
+  has its own number, counts on the day it is raised, and is billed again in full after a void.
+  Migration 25 changes the view and adds the table of corrected sales.
+- `report rent-drift` compares the lease with its latest bill, `report rent-vs-market` reads the rent
+  in force on the day, and activating a lease marks its unit occupied, so a correct month raises no
+  alarm in the three.
 - A lease keeps its own tax rate, and a unit stays held to the last day of the lease.
 - `admin restore` stages the whole file and closes every connection before it replaces the database.
 - Time zones work on Windows.

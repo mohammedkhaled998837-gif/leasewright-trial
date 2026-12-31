@@ -81,6 +81,42 @@ def percentage_rent_report(
     return EXIT_ANSWERED, choose(app.json_mode, report, text)
 
 
+@percentage_rent_group.command("correct-sales")
+@click.argument("lease_code")
+@click.option("--from", "period_start", required=True, type=click.DateTime(formats=["%Y-%m-%d"]))
+@click.option("--to", "period_end", required=True, type=click.DateTime(formats=["%Y-%m-%d"]))
+@click.option("--sales-cents", required=True, type=int)
+@click.option("--reason", required=True)
+@pass_app
+def percentage_rent_correct_sales(
+    app: AppContext,
+    lease_code: str,
+    period_start: datetime,
+    period_end: datetime,
+    sales_cents: int,
+    reason: str,
+) -> tuple[int, str]:
+    """Replace a sales figure already filed for exactly this period."""
+
+    lease = app.lease(lease_code)
+    report = PercentageRentStore(app.database, app.audit).correct_sales(
+        **app.stamp_kwargs(),
+        lease_id=lease.id,
+        period=Period(period_start.date(), period_end.date()),
+        gross_sales_cents=sales_cents,
+        reason=reason,
+    )
+    text = key_values(
+        [
+            ("lease", lease_code),
+            ("period", f"{report.period.start} to {report.period.end}"),
+            ("gross sales", money_column(report.gross_sales_cents)),
+            ("reason", reason),
+        ]
+    )
+    return EXIT_ANSWERED, choose(app.json_mode, report, text)
+
+
 @percentage_rent_group.command("bill")
 @click.argument("lease_code")
 @click.option("--day", default=None, type=click.DateTime(formats=["%Y-%m-%d"]))

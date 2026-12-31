@@ -73,6 +73,16 @@ class InvoiceDraft:
     total_cents: Cents
     tax_rate_bp: int | None = None
 
+    @property
+    def is_percentage(self) -> bool:
+        """Percentage rent covers a lease year and is dated by the day it is raised."""
+        return any(line.source == PERCENTAGE_RENT_SOURCE for line in self.lines)
+
+
+def percentage_rent_number(lease_code: str, year: Period) -> str:
+    """A lease year's own number, apart from the rent bill of the month the year starts in."""
+    return f"{invoice_number(lease_code, year)}-PR"
+
 
 def invoice_number(lease_code: str, period: Period) -> str:
     """A stable, human-readable number: lease code plus the period it bills."""
@@ -132,6 +142,7 @@ def rent_lines(
 
 RENT_SOURCE = "rent"
 RECURRING_SOURCE = "recurring"
+PERCENTAGE_RENT_SOURCE = "percentage_rent"
 
 
 def recurring_lines(

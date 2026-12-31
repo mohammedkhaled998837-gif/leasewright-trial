@@ -49,9 +49,14 @@ class InvoiceStore(InvoiceRecords):
     def existing_number(self, draft: InvoiceDraft) -> str | None:
         """A full month billed before termination also covers its shortened period."""
         row = self._database.query_one(
-            "SELECT number FROM invoices WHERE lease_id = ? AND period_start = ? "
-            "AND period_end >= ? AND status != 'void'",
-            (draft.lease_id, draft.period.start.isoformat(), draft.period.end.isoformat()),
+            "SELECT number FROM dated_invoices WHERE lease_id = ? AND period_start = ? "
+            "AND period_end >= ? AND status != 'void' AND is_percentage = ?",
+            (
+                draft.lease_id,
+                draft.period.start.isoformat(),
+                draft.period.end.isoformat(),
+                draft.is_percentage,
+            ),
         )
         return None if row is None else str(row["number"])
 
@@ -67,16 +72,22 @@ class InvoiceStore(InvoiceRecords):
                     period_start=draft.period.start.isoformat(),
                 )
             prior = self._database.query_one(
-                "SELECT number FROM invoices WHERE lease_id=? AND period_start=? "
-                "AND period_end>=? AND status='void' ORDER BY id DESC LIMIT 1",
-                (draft.lease_id, draft.period.start.isoformat(), draft.period.end.isoformat()),
+                "SELECT number FROM dated_invoices WHERE lease_id=? AND period_start=? "
+                "AND period_end>=? AND status='void' AND is_percentage=? "
+                "ORDER BY id DESC LIMIT 1",
+                (
+                    draft.lease_id,
+                    draft.period.start.isoformat(),
+                    draft.period.end.isoformat(),
+                    draft.is_percentage,
+                ),
             )
             replaces = prior["number"] if prior else None
             if prior:
                 draft = replace(
                     draft, number=f"{replaces}-R", issue_date=date.fromisoformat(occurred_at[:10])
                 )
-            posting_day = draft.issue_date if prior else draft.period.start
+            posting_day = draft.issue_date if prior or draft.is_percentage else draft.period.start
             PeriodStore(self._database, self._audit).assert_open(posting_day, what="billing lease")
             invoice_id = self._database.insert(
                 "INSERT INTO invoices (number, lease_id, period_start, period_end, issue_date, "

@@ -157,6 +157,7 @@ refund is only allowed once the lease is terminated and not before that date.
 ```bash
 leasewright lease percentage-rent set LEASE_CODE --breakpoint-cents N --rate-bp N [--year-start-month 1]
 leasewright lease percentage-rent report LEASE_CODE --from YYYY-MM-DD --to YYYY-MM-DD --sales-cents N
+leasewright lease percentage-rent correct-sales LEASE_CODE --from YYYY-MM-DD --to YYYY-MM-DD --sales-cents N --reason TEXT
 leasewright lease percentage-rent portfolio [--as-of YYYY-MM-DD] [--csv PATH]
 leasewright lease percentage-rent bill LEASE_CODE [--day YYYY-MM-DD] [--apply]
 leasewright lease percentage-rent assess LEASE_CODE [--day YYYY-MM-DD]
@@ -166,6 +167,13 @@ Percentage rent is assessed on the cumulative sales of a lease year against the
 annual breakpoint, and the assessment reports the adjustment against what has
 already been billed. A downward revision produces a credit rather than a silent
 zero. `--rate-bp` is basis points, so 6% is `600`.
+
+`bill --apply` raises one invoice per lease year, numbered with the year's first month and `-PR`,
+and later reassessments adjust that invoice. The bill counts on the day it is raised; `--day` only
+chooses the lease year. When audited sales differ from the figure filed, `correct-sales` replaces it
+for exactly the same period, and the next `bill --apply` bills or credits the difference on that
+day. `portfolio --as-of` keeps showing what was known on its day. If the bill is already paid, take
+the payment off first with `payment unapply`, bill, and then `payment apply` it again.
 
 ### lease export and import
 

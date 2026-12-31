@@ -39,6 +39,7 @@ from leasewright.db.migration_sql import (
     WRITE_OFFS,
     WRITE_OFFS_VIEW,
 )
+from leasewright.db.percentage_dates import PERCENTAGE_DATES
 from leasewright.db.posting_dates import POSTING_DATES
 from leasewright.db.schema import SCHEMA_V1
 from leasewright.errors import EnvironmentProblem
@@ -181,6 +182,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         statements=LEASE_TAX_RATE,
     ),
     Migration(version=24, name="dated corrections and replacement bills", statements=POSTING_DATES),
+    Migration(
+        version=25,
+        name="percentage rent on the day it is billed, and corrected sales",
+        statements=PERCENTAGE_DATES,
+    ),
 )
 
 

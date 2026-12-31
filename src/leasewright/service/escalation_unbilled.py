@@ -17,12 +17,13 @@ from leasewright.wiring import AuditedComponent
 UNBILLED_SQL = (
     "SELECT l.code AS lease_code, p.code AS property_code, e.effective_date, e.kind, "
     "e.percent_bp, e.amount_cents, l.base_rent_cents, "
-    "(SELECT max(i.issue_date) FROM invoices i WHERE i.lease_id = l.id) AS last_invoice "
+    "(SELECT max(i.issue_date) FROM dated_invoices i WHERE i.lease_id = l.id "
+    " AND NOT i.is_percentage) AS last_invoice "
     "FROM lease_escalations e JOIN leases l ON l.id = e.lease_id "
     "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "WHERE e.effective_date <= ? "
-    "AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.lease_id = l.id "
-    " AND i.period_end >= e.effective_date) "
+    "AND NOT EXISTS (SELECT 1 FROM dated_invoices i WHERE i.lease_id = l.id "
+    " AND NOT i.is_percentage AND i.period_end >= e.effective_date) "
     "ORDER BY e.effective_date, p.code, l.code"
 )
 

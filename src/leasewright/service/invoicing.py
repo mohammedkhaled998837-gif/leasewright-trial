@@ -218,8 +218,8 @@ class InvoiceService(AuditedComponent):
     def _original_rate(self, lease: Lease, period: Period) -> int | None:
         """An explicit new rate can correct a wrong bill. Otherwise keep the dated rate."""
         row = self._database.query_one(
-            "SELECT id FROM invoices WHERE lease_id=? AND period_start=? AND period_end>=? "
-            "AND status='void' ORDER BY id DESC LIMIT 1",
+            "SELECT id FROM dated_invoices WHERE lease_id=? AND period_start=? AND period_end>=? "
+            "AND NOT is_percentage AND status='void' ORDER BY id DESC LIMIT 1",
             (lease.id, period.start.isoformat(), period.end.isoformat()),
         )
         if row is None:

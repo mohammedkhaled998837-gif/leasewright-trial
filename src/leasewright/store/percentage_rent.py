@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 
 from leasewright.calendar_math import Period
+from leasewright.domain.billing import PERCENTAGE_RENT_SOURCE
 from leasewright.domain.percentage_rent import (
     Assessment,
     SalesReport,
@@ -12,11 +13,9 @@ from leasewright.domain.percentage_rent import (
     compute,
     lease_year_for,
 )
-from leasewright.errors import Conflict, RuleViolation, UnusableInput
+from leasewright.errors import Conflict, NotFound, RuleViolation, UnusableInput
 from leasewright.store.leases import LeaseStore
 from leasewright.wiring import AuditedComponent
-
-PERCENTAGE_RENT_SOURCE = "percentage_rent"
 
 
 class PercentageRentStore(AuditedComponent):
@@ -137,11 +136,76 @@ class PercentageRentStore(AuditedComponent):
             )
         return SalesReport(lease_id=lease_id, period=period, gross_sales_cents=gross_sales_cents)
 
-    def reports_for(self, lease_id: int, year: Period) -> list[SalesReport]:
+    def correct_sales(
+        self,
+        *,
+        actor: str,
+        occurred_at: str,
+        lease_id: int,
+        period: Period,
+        gross_sales_cents: int,
+        reason: str,
+    ) -> SalesReport:
+        """Replace a filed figure and keep the earlier one with the day it was corrected."""
+        if gross_sales_cents < 0:
+            raise UnusableInput("reported sales cannot be negative", field="gross_sales_cents")
+        if not reason.strip():
+            raise UnusableInput("a correction must name its reason", field="reason")
+        with self._database.transaction():
+            row = self._database.query_one(
+                "SELECT id, gross_sales_cents FROM sales_reports "
+                "WHERE lease_id = ? AND period_start = ? AND period_end = ?",
+                (lease_id, period.start.isoformat(), period.end.isoformat()),
+            )
+            if row is None:
+                raise NotFound("sales report", f"{period.start} to {period.end}")
+            previous = int(row["gross_sales_cents"])
+            if previous == gross_sales_cents:
+                raise Conflict("that period already carries that figure", field="gross_sales_cents")
+            self._database.insert(
+                "INSERT INTO sales_corrections (sales_report_id, previous_cents, "
+                "corrected_cents, reason, corrected_on, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    int(row["id"]),
+                    previous,
+                    gross_sales_cents,
+                    reason,
+                    occurred_at[:10],
+                    occurred_at,
+                ),
+            )
+            self._database.execute(
+                "UPDATE sales_reports SET gross_sales_cents = ? WHERE id = ?",
+                (gross_sales_cents, int(row["id"])),
+            )
+            self._audit.record(
+                actor=actor,
+                action="percentage_rent.correct_sales",
+                entity="lease",
+                entity_id=lease_id,
+                occurred_at=occurred_at,
+                details={
+                    "period_start": period.start.isoformat(),
+                    "period_end": period.end.isoformat(),
+                    "previous_cents": previous,
+                    "gross_sales_cents": gross_sales_cents,
+                    "reason": reason,
+                },
+            )
+        return SalesReport(lease_id=lease_id, period=period, gross_sales_cents=gross_sales_cents)
+
+    def reports_for(
+        self, lease_id: int, year: Period, *, known_on: date = date.max
+    ) -> list[SalesReport]:
+        """The year's sales, with a figure corrected after ``known_on`` as it stood before."""
         rows = self._database.query(
-            "SELECT * FROM sales_reports WHERE lease_id = ? AND period_start >= ? "
-            "AND period_end <= ? ORDER BY period_start",
-            (lease_id, year.start.isoformat(), year.end.isoformat()),
+            "SELECT r.lease_id, r.period_start, r.period_end, COALESCE("
+            "(SELECT c.previous_cents FROM sales_corrections c WHERE c.sales_report_id = r.id "
+            "AND c.corrected_on > ? ORDER BY c.id LIMIT 1), r.gross_sales_cents) "
+            "AS gross_sales_cents FROM sales_reports r "
+            "WHERE r.lease_id = ? AND r.period_start >= ? "
+            "AND r.period_end <= ? ORDER BY r.period_start",
+            (known_on.isoformat(), lease_id, year.start.isoformat(), year.end.isoformat()),
         )
         return [
             SalesReport(
@@ -154,44 +218,44 @@ class PercentageRentStore(AuditedComponent):
             for row in rows
         ]
 
-    def billed_cents(self, lease_id: int, year: Period) -> int:
-        """Percentage rent already on the lease year's account.
+    def billed_cents(self, lease_id: int, year: Period, *, known_on: date = date.max) -> int:
+        """Percentage rent on the lease year's account at the end of ``known_on``.
 
-        Two places carry it: the invoice lines a year's first bill raised, and the
-        adjustments later reassessments left on that same invoice. Counting only the lines
-        made every repeat of the command charge the overage again.
+        Two places carry it: the invoice lines a year's bill raised, and the adjustments later
+        reassessments left on that same invoice. A voided bill carries nothing from the day it
+        was voided, so the year can be billed again.
         """
+        day = known_on.isoformat()
         value = self._database.scalar(
-            "SELECT COALESCE((SELECT sum(il.amount_cents) FROM invoice_lines il "
-            "JOIN invoices i ON i.id = il.invoice_id "
-            "WHERE i.lease_id = ? AND il.source = ? AND il.period_start >= ? "
-            "AND il.period_end <= ?), 0) "
+            "SELECT COALESCE(sum(COALESCE((SELECT sum(l.amount_cents) FROM invoice_lines l "
+            "WHERE l.invoice_id = i.id AND l.source = ?), 0) "
             "+ COALESCE((SELECT sum(a.amount_cents) FROM invoice_adjustments a "
-            "JOIN invoices i ON i.id = a.invoice_id "
-            "WHERE i.lease_id = ? AND a.source = ? AND i.period_start >= ? "
-            "AND i.period_end <= ?), 0)",
+            "WHERE a.invoice_id = i.id AND a.source = ? AND a.posted_on <= ?), 0)), 0) "
+            "FROM dated_invoices i WHERE i.lease_id = ? AND i.is_percentage "
+            "AND i.period_start >= ? AND i.period_end <= ? AND i.posting_day <= ? "
+            "AND (i.status != 'void' OR i.voided_on > ?)",
             (
-                lease_id,
                 PERCENTAGE_RENT_SOURCE,
+                PERCENTAGE_RENT_SOURCE,
+                day,
+                lease_id,
                 year.start.isoformat(),
                 year.end.isoformat(),
-                lease_id,
-                PERCENTAGE_RENT_SOURCE,
-                year.start.isoformat(),
-                year.end.isoformat(),
+                day,
+                day,
             ),
         )
         return int(value or 0)
 
-    def assess(self, lease_id: int, *, day: date) -> Assessment:
-        """Assess the lease year that contains ``day`` against its reported sales."""
+    def assess(self, lease_id: int, *, day: date, known_on: date = date.max) -> Assessment:
+        """Assess the lease year that contains ``day`` with what was known on ``known_on``."""
         term = self.term_for(lease_id)
         if term is None:
             raise RuleViolation(f"lease {lease_id} has no percentage rent term", lease_id=lease_id)
         year = lease_year_for(day, term.lease_year_start_month)
         return compute(
             term,
-            self.reports_for(lease_id, year),
+            self.reports_for(lease_id, year, known_on=known_on),
             day=day,
-            already_billed_cents=self.billed_cents(lease_id, year),
+            already_billed_cents=self.billed_cents(lease_id, year, known_on=known_on),
         )

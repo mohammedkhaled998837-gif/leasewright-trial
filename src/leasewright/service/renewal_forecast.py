@@ -32,8 +32,8 @@ SUCCESSORS_SQL = (
 )
 
 BILLED_SQL = (
-    "SELECT i.period_start FROM invoices i JOIN leases l ON l.id = i.lease_id "
-    "WHERE l.unit_id = ? AND i.period_start >= ? AND i.period_start <= ?"
+    "SELECT i.period_start FROM dated_invoices i JOIN leases l ON l.id = i.lease_id "
+    "WHERE NOT i.is_percentage AND l.unit_id = ? AND i.period_start >= ? AND i.period_start <= ?"
 )
 
 

@@ -10,11 +10,17 @@ later sales move the number.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 from leasewright.calendar_math import Period
-from leasewright.domain.billing import BillingLine, InvoiceDraft, assemble_invoice
+from leasewright.domain.billing import (
+    PERCENTAGE_RENT_SOURCE,
+    BillingLine,
+    InvoiceDraft,
+    assemble_invoice,
+    percentage_rent_number,
+)
 from leasewright.errors import RuleViolation
 from leasewright.metrics import PERCENTAGE_RENT_BILLED, Counters
 from leasewright.models.enums import ChargeKind
@@ -22,12 +28,12 @@ from leasewright.models.lease import Lease
 from leasewright.store.billing import InvoiceStore
 from leasewright.store.charge_codes import ChargeCodeStore
 from leasewright.store.leases import LeaseStore
-from leasewright.store.percentage_rent import PERCENTAGE_RENT_SOURCE, PercentageRentStore
+from leasewright.store.percentage_rent import PercentageRentStore
 from leasewright.wiring import AuditedComponent
 
 EXISTING_SQL = (
-    "SELECT id FROM invoices WHERE lease_id = ? AND period_start = ? AND period_end = ? "
-    "AND status != 'void' ORDER BY id DESC LIMIT 1"
+    "SELECT id FROM dated_invoices WHERE lease_id = ? AND period_start = ? AND period_end = ? "
+    "AND is_percentage AND status != 'void' ORDER BY id DESC LIMIT 1"
 )
 
 
@@ -95,7 +101,6 @@ class PercentageRentBillingService(AuditedComponent):
                     year=year,
                     adjustment=adjustment,
                     existing=None if existing is None else int(existing["id"]),
-                    day=day,
                     actor=actor,
                     occurred_at=occurred_at,
                 )
@@ -117,7 +122,6 @@ class PercentageRentBillingService(AuditedComponent):
         year: Period,
         adjustment: int,
         existing: int | None,
-        day: date,
         actor: str,
         occurred_at: str,
     ) -> tuple[str, str]:
@@ -139,11 +143,14 @@ class PercentageRentBillingService(AuditedComponent):
                 return adjusted.number, f"adjusted invoice {adjusted.number} for the year's rent"
             lease = LeaseStore(self._database, self._audit).get(lease_id)
             raised = invoices.create_from_draft(
-                self._draft(lease, year, adjustment, day), actor=actor, occurred_at=occurred_at
+                self._draft(lease, year, adjustment, date.fromisoformat(occurred_at[:10])),
+                actor=actor,
+                occurred_at=occurred_at,
             )
             return raised.number, f"raised invoice {raised.number} for the year's rent"
 
-    def _draft(self, lease: Lease, year: Period, adjustment: int, day: date) -> InvoiceDraft:
+    def _draft(self, lease: Lease, year: Period, adjustment: int, raised_on: date) -> InvoiceDraft:
+        """The year's bill, dated by the day it is raised."""
         codes = ChargeCodeStore(self._database, self._audit).all()
         code = next((item for item in codes if item.kind is ChargeKind.PERCENTAGE_RENT), None)
         if code is None:
@@ -159,15 +166,16 @@ class PercentageRentBillingService(AuditedComponent):
             taxable=False,
             source=PERCENTAGE_RENT_SOURCE,
         )
-        return assemble_invoice(
+        draft = assemble_invoice(
             lease=lease,
             period=year,
-            issue_date=max(day, year.start),
-            due_date=max(day, year.start),
+            issue_date=raised_on,
+            due_date=raised_on,
             rent=[line],
             recurring=[],
             tax_rate_bp=0,
         )
+        return replace(draft, number=percentage_rent_number(lease.code, year))
 
     def _number(self, invoice_id: int) -> str:
         row = self._database.query_one("SELECT number FROM invoices WHERE id = ?", (invoice_id,))

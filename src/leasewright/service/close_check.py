@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 
+from leasewright.money import format_cents
 from leasewright.service.arrears import ArrearsService
 from leasewright.service.cash_receipts import CashReceiptsService
 from leasewright.service.register import RegisterService
@@ -63,17 +64,17 @@ class CloseCheckService(AuditedComponent):
             CloseCheckRow(
                 check="unapplied cash",
                 state=READY if unapplied == 0 else ATTENTION,
-                detail=f"{unapplied} cents received but not applied",
+                detail=f"{format_cents(unapplied)} received but not applied",
             ),
             CloseCheckRow(
                 check="open money",
                 state=READY if open_money == 0 else ATTENTION,
-                detail=f"{open_money} cents still open on the month's invoices",
+                detail=f"{format_cents(open_money)} still open on the month's invoices",
             ),
             CloseCheckRow(
                 check="arrears",
                 state=READY if outstanding == 0 else ATTENTION,
-                detail=f"{outstanding} cents outstanding at the month end",
+                detail=f"{format_cents(outstanding)} outstanding at the month end",
             ),
             CloseCheckRow(
                 check="vacancy",

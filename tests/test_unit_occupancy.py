@@ -15,6 +15,9 @@ def test_a_unit_marked_vacant_with_a_running_lease_is_reported(tmp_path: Path) -
     runner = CliRunner()
     db_path = str(tmp_path / "roll.db")
     seed(runner, db_path)
+    unit_id = json.loads(run_cli(runner, db_path, "--json", "unit", "list").output)[0]["id"]
+    marked = run_cli(runner, db_path, "unit", "update", str(unit_id), "--status", "vacant")
+    assert marked.exit_code == 0, marked.output
     result = run_cli(runner, db_path, "--json", "report", "unit-occupancy", "--as-of", "2026-06-01")
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)

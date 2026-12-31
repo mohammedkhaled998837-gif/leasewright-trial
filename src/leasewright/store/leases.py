@@ -195,8 +195,9 @@ class LeaseStore(AuditedComponent):
                     )
                 if new_end is not None:
                     billed_beyond = self._database.query_one(
-                        "SELECT number, period_end FROM invoices WHERE lease_id = ? "
-                        "AND status != ? AND period_end > ? ORDER BY period_end DESC LIMIT 1",
+                        "SELECT number, period_end FROM dated_invoices WHERE lease_id = ? "
+                        "AND NOT is_percentage AND status != ? AND period_end > ? "
+                        "ORDER BY period_end DESC LIMIT 1",
                         (lease_id, InvoiceStatus.VOID.value, new_end.isoformat()),
                     )
                     if billed_beyond is not None:
@@ -275,6 +276,11 @@ class LeaseStore(AuditedComponent):
                     lease.start_date,
                     lease.end_date,
                     exclude_lease_id=lease.id,
+                )
+                self._database.execute(
+                    "UPDATE units SET status = 'occupied', updated_at = ? "
+                    "WHERE id = ? AND status = 'vacant'",
+                    (occurred_at, lease.unit_id),
                 )
             self._database.execute(
                 "UPDATE leases SET status = ?, updated_at = ? WHERE id = ?",

@@ -11,14 +11,15 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.rent_schedule import RentScheduleService
 from leasewright.wiring import AuditedComponent
 
 MARKET_SQL = (
     "SELECT l.code AS lease_code, p.code AS property_code, u.code AS unit_code, "
-    "u.market_rent_cents, l.base_rent_cents "
+    "u.market_rent_cents, l.id AS lease_id, l.start_date, l.end_date, l.base_rent_cents "
     "FROM leases l JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "WHERE l.status IN ('active', 'holdover') AND u.market_rent_cents > 0 "
+    "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? AND u.market_rent_cents > 0 "
     "ORDER BY p.code, u.code, l.code"
 )
 
@@ -64,13 +65,14 @@ class RentMarketService(AuditedComponent):
     """One query over the leases and the market rent on their units."""
 
     def rows(self, *, as_of: date) -> tuple[list[RentMarketRow], RentMarketTotal]:
-        found = self._database.query(MARKET_SQL)
+        found = self._database.query(MARKET_SQL, (as_of.isoformat(),))
+        rents = RentScheduleService(self._database, self._audit)
         rows = [
             RentMarketRow(
                 lease_code=str(row["lease_code"]),
                 property_code=str(row["property_code"]),
                 unit_code=str(row["unit_code"]),
-                rent_cents=int(row["base_rent_cents"]),
+                rent_cents=rents.rent_in_force(row, as_of),
                 market_cents=int(row["market_rent_cents"]),
             )
             for row in found

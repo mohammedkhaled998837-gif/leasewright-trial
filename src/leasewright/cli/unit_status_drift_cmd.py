@@ -18,7 +18,7 @@ from leasewright.service.unit_status_drift import UnitStatusDriftService
 def report_unit_status_drift(app: AppContext, csv_path: str | None) -> tuple[int, str]:
     """Which units say one thing and carry another."""
     service = UnitStatusDriftService(app.database, app.audit)
-    rows, total = service.rows()
+    rows, total = service.rows(today=app.today)
     if csv_path is not None:
         return write_sheet_answer(app, csv_path, unit_status_drift_csv(rows), unit="units")
     body = table(

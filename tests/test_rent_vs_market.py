@@ -44,3 +44,18 @@ def test_a_lease_above_the_market_counts_as_over(tmp_path: Path) -> None:
     payload = json.loads(result.output)
     assert payload["total"]["under"] == 0
     assert payload["total"]["over_cents"] > 0
+
+
+def test_a_step_already_in_force_is_the_rent_compared(tmp_path: Path) -> None:
+    """3,000.00 stepped by 100.00 in May is 3,100.00 in June and still 3,000.00 in April."""
+    runner = CliRunner()
+    db_path = str(tmp_path / "roll.db")
+    seed(runner, db_path)
+    step = ("--effective", "2026-05-01", "--kind", "fixed_amount", "--amount-cents", "10000")
+    added = run_cli(runner, db_path, "lease", "escalation", "add", "L-1", *step)
+    assert added.exit_code == 0, added.output
+    rents = []
+    for day in ("2026-04-30", "2026-06-01"):
+        result = run_cli(runner, db_path, "--json", "report", "rent-vs-market", "--as-of", day)
+        rents.append(json.loads(result.output)["leases"][0]["rent_cents"])
+    assert rents == [300000, 310000]

@@ -35,3 +35,29 @@ def test_a_unit_that_agrees_is_not_reported(tmp_path: Path) -> None:
     Database.open(db_path).execute("UPDATE units SET status = 'occupied'")
     result = run_cli(runner, db_path, "--json", "report", "unit-status-drift")
     assert json.loads(result.output)["total"]["drifted"] == 0
+
+
+def test_an_activated_lease_marks_its_unit_let(tmp_path: Path) -> None:
+    """Letting a unit through the commands leaves nothing for the report to complain about."""
+    runner = CliRunner()
+    db_path = str(tmp_path / "roll.db")
+    seed(runner, db_path)
+    units = json.loads(run_cli(runner, db_path, "--json", "unit", "list").output)
+    assert [unit["status"] for unit in units] == ["occupied"]
+    result = run_cli(runner, db_path, "--json", "report", "unit-status-drift")
+    assert json.loads(result.output)["total"]["drifted"] == 0
+
+
+def test_a_unit_is_held_through_the_last_day_of_a_terminated_lease(tmp_path: Path) -> None:
+    """The desk stands on 30 December: a lease ending on the 31st still holds, the 29th does not."""
+    runner = CliRunner()
+    db_path = str(tmp_path / "roll.db")
+    seed(runner, db_path)
+    drifted = []
+    for last in ("2026-12-31", "2026-12-29"):
+        Database.open(db_path).execute(
+            "UPDATE leases SET status = 'terminated', terminated_on = ?", (last,)
+        )
+        result = run_cli(runner, db_path, "--json", "report", "unit-status-drift")
+        drifted.append(json.loads(result.output)["total"]["drifted"])
+    assert drifted == [0, 1]

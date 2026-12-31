@@ -50,7 +50,7 @@ class PercentageRentPortfolioService(AuditedComponent):
         store = PercentageRentStore(self._database, self._audit)
         found: list[PortfolioRow] = []
         for row in self._database.query(TERMS_SQL):
-            assessment = store.assess(int(row["lease_id"]), day=day)
+            assessment = store.assess(int(row["lease_id"]), day=day, known_on=day)
             found.append(
                 PortfolioRow(
                     lease_code=row["lease_code"],

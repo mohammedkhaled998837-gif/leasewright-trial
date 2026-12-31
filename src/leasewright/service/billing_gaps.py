@@ -25,7 +25,8 @@ RUNNING_SQL = (
 )
 
 INVOICE_SQL = (
-    "SELECT i.lease_id, i.status FROM invoices i WHERE i.period_start = ? AND i.status != 'void'"
+    "SELECT i.lease_id, i.status FROM dated_invoices i WHERE i.period_start = ? "
+    "AND i.status != 'void' AND NOT i.is_percentage"
 )
 
 NO_INVOICE = "no invoice"

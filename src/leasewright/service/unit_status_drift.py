@@ -9,18 +9,19 @@ which way.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 
 from leasewright.wiring import AuditedComponent
 
 DRIFT_SQL = (
+    "WITH held AS (SELECT l.unit_id, l.code, l.start_date FROM leases l "
+    "WHERE l.status IN ('active', 'holdover') "
+    "OR (l.status = 'terminated' AND l.terminated_on >= ?)) "
     "SELECT p.code AS property_code, u.code AS unit_code, u.status AS unit_status, "
-    "(SELECT l.code FROM leases l WHERE l.unit_id = u.id "
-    " AND l.status IN ('active', 'holdover') ORDER BY l.start_date LIMIT 1) AS running_lease "
-    "FROM units u JOIN properties p ON p.id = u.property_id "
-    "WHERE (u.status = 'occupied' AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.unit_id = u.id "
-    " AND l.status IN ('active', 'holdover'))) "
-    "OR (u.status = 'vacant' AND EXISTS (SELECT 1 FROM leases l WHERE l.unit_id = u.id "
-    " AND l.status IN ('active', 'holdover'))) "
+    "(SELECT h.code FROM held h WHERE h.unit_id = u.id ORDER BY h.start_date LIMIT 1) "
+    "AS running_lease FROM units u JOIN properties p ON p.id = u.property_id "
+    "WHERE (u.status = 'occupied' AND running_lease IS NULL) "
+    "OR (u.status = 'vacant' AND running_lease IS NOT NULL) "
     "ORDER BY p.code, u.code"
 )
 
@@ -54,8 +55,8 @@ class DriftTotal:
 class UnitStatusDriftService(AuditedComponent):
     """One query pairing each unit's status with the running lease on it."""
 
-    def rows(self) -> tuple[list[DriftRow], DriftTotal]:
-        found = self._database.query(DRIFT_SQL)
+    def rows(self, *, today: date) -> tuple[list[DriftRow], DriftTotal]:
+        found = self._database.query(DRIFT_SQL, (today.isoformat(),))
         rows = [
             DriftRow(
                 property_code=str(row["property_code"]),

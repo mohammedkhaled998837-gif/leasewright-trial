@@ -11,13 +11,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 
-from leasewright.domain.escalations import build_schedule, rent_on
-from leasewright.errors import RuleViolation
 from leasewright.money import Cents
-from leasewright.store.cpi import CpiStore
+from leasewright.service.rent_schedule import RentScheduleService
 from leasewright.store.deposits import DepositStore
 from leasewright.store.guarantees import GuarantorStore
-from leasewright.store.lease_terms import EscalationStore
 from leasewright.wiring import AuditedComponent
 
 RUNNING_SQL = (
@@ -73,27 +70,12 @@ class CoverageService(AuditedComponent):
     def rows(self, *, as_of: date, property_code: str | None = None) -> list[CoverageRow]:
         deposits = DepositStore(self._database, self._audit)
         guarantees = GuarantorStore(self._database, self._audit)
-        readings = CpiStore(self._database, self._audit).readings()
+        rents = RentScheduleService(self._database, self._audit)
         found: list[CoverageRow] = []
         for lease in self._database.query(
             RUNNING_SQL, (as_of.isoformat(), as_of.isoformat(), property_code, property_code)
         ):
-            schedule = build_schedule(
-                lease_code=lease["lease_code"],
-                start_date=date.fromisoformat(lease["start_date"]),
-                base_rent_cents=int(lease["base_rent_cents"]),
-                escalations=EscalationStore(self._database, self._audit).all(
-                    int(lease["lease_id"])
-                ),
-                term_end=None
-                if lease["end_date"] is None
-                else date.fromisoformat(lease["end_date"]),
-                cpi_readings=readings,
-            )
-            try:
-                rent = rent_on(schedule, as_of)
-            except RuleViolation:
-                rent = int(lease["base_rent_cents"])
+            rent = rents.rent_in_force(lease, as_of)
             deposit = deposits.ledger(int(lease["lease_id"])).held_cents
             guarantee = sum(
                 item.cap_cents or 0
