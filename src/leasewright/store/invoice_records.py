@@ -150,7 +150,7 @@ class InvoiceRecords(AuditedComponent):
 
     def adjustments(self, invoice_id: int) -> list[dict[str, Any]]:
         rows = self._database.query(
-            "SELECT id, amount_cents, reason, created_at FROM invoice_adjustments "
+            "SELECT id, amount_cents, tax_cents, reason, created_at FROM invoice_adjustments "
             "WHERE invoice_id = ? ORDER BY id",
             (invoice_id,),
         )
@@ -158,6 +158,7 @@ class InvoiceRecords(AuditedComponent):
             {
                 "id": row["id"],
                 "amount_cents": row["amount_cents"],
+                "tax_cents": row["tax_cents"],
                 "reason": row["reason"],
                 "created_at": row["created_at"],
             }

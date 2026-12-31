@@ -536,6 +536,7 @@ def test_the_tax_summary_cuts_the_window_by_charge_code(tmp_path: Path) -> None:
         "2026-01-01",
     )
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-02-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     result = run_cli(
         runner,
         db_path,
@@ -835,6 +836,7 @@ def test_the_tax_is_added_up_per_property_for_the_window(tmp_path: Path) -> None
         "2026-01-01",
     )
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-02-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     result = run_cli(
         runner,
         db_path,
@@ -1141,6 +1143,7 @@ def test_the_tax_summary_cuts_the_window_by_quarter_and_year(tmp_path: Path) -> 
         "2026-01-01",
     )
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-02-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     quarter = run_cli(
         runner,
         db_path,

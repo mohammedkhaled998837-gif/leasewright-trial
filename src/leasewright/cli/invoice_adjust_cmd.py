@@ -14,6 +14,8 @@ from leasewright.cli.billing_cmd import invoice_group, render_invoice
 from leasewright.cli.options import REASON_OPTION
 from leasewright.cli.render import choose, key_values, money_column, table
 from leasewright.domain.late_fees import LateFeePolicy
+from leasewright.errors import UnusableInput
+from leasewright.service.bill_correction import BillCorrectionService
 from leasewright.service.write_off import WriteOffService
 from leasewright.store.billing import InvoiceStore
 
@@ -87,20 +89,54 @@ def invoice_write_off_reverse(app: AppContext, number: str, reason: str) -> tupl
 @invoice_group.command("adjust")
 @click.argument("number")
 @click.option("--amount-cents", required=True, type=int, help="Negative for a credit.")
+@click.option(
+    "--taxable/--exempt",
+    default=None,
+    help="For an added amount: --taxable adds the bill's own tax on top of it, --exempt adds none.",
+)
 @REASON_OPTION
 @pass_app
-def invoice_adjust(app: AppContext, number: str, amount_cents: int, reason: str) -> tuple[int, str]:
-    """Apply a credit or correction to an invoice total, with its reason."""
+def invoice_adjust(
+    app: AppContext, number: str, amount_cents: int, taxable: bool | None, reason: str
+) -> tuple[int, str]:
+    """Bill more on an invoice, or credit part of it, with the reason.
+
+    An added amount is before tax. A negative one includes its tax, like a credit note.
+    """
     store = InvoiceStore(app.database, app.audit)
     record = store.by_number(number)
-    adjusted = store.adjust(
-        record.id,
-        amount_cents=amount_cents,
-        reason=reason,
-        **app.stamp_kwargs(),
-    )
+    if amount_cents > 0:
+        adjusted = BillCorrectionService(app.database, app.audit).add(
+            number,
+            amount_cents=amount_cents,
+            taxable=taxable,
+            reason=reason,
+            **app.stamp_kwargs(),
+        )
+    elif taxable is None:
+        adjusted = store.adjust(
+            record.id, amount_cents=amount_cents, reason=reason, **app.stamp_kwargs()
+        )
+    else:
+        raise UnusableInput(
+            "--taxable and --exempt are for an added amount; a credit takes its tax from the bill",
+            field="taxable",
+        )
     adjustments = store.adjustments(record.id)
-    text = render_invoice(adjusted) + f"\n\nadjustments  {len(adjustments)}"
+    moved = adjustments[-1]
+    text = "\n\n".join(
+        [
+            render_invoice(adjusted),
+            key_values(
+                [
+                    ("before tax", money_column(moved["amount_cents"] - moved["tax_cents"])),
+                    ("tax", money_column(moved["tax_cents"])),
+                    ("this change", money_column(moved["amount_cents"])),
+                    ("adjustments", str(len(adjustments))),
+                ]
+            ),
+        ]
+    )
     return EXIT_ANSWERED, choose(
         app.json_mode, {"invoice": adjusted, "adjustments": adjustments}, text
     )

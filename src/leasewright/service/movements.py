@@ -5,6 +5,10 @@ bill uses its covered month. Percentage rent covers a lease year and uses the da
 it was raised. A replacement and every subsequent movement have
 their own posting day. Amounts are signed within each account (bill, cash,
 application, loss). A release preserves both the original match and its return.
+
+A bill counts from its issue. A draft, and a draft thrown away before it was sent, never
+moved money, so neither has a movement or a balance. ``documents`` still lists them under
+their own status for the checks that look for unsent or missing bills.
 """
 
 from __future__ import annotations
@@ -21,7 +25,9 @@ WITH cutoff(day,monthly) AS (VALUES (?,?)),
 base AS (
     SELECT i.*, b.as_issued_cents, coalesce((
         SELECT sum(amount_cents) FROM invoice_lines
-        WHERE invoice_id=i.id AND taxable=1),0) AS taxable_cents
+        WHERE invoice_id=i.id AND taxable=1),0) AS taxable_cents,
+        i.status != 'draft' AND NOT (i.status='void' AND i.issued_on IS NULL
+            AND i.voided_on IS NOT NULL) AS was_issued
     FROM dated_invoices i JOIN invoice_balances b ON b.invoice_id=i.id
 ),
 matches AS (
@@ -74,6 +80,7 @@ movements AS (
            CASE WHEN e.kind='invoice' THEN i.posting_day ELSE e.day END AS posting_day
     FROM events e LEFT JOIN base i ON i.id=e.invoice_id
     LEFT JOIN payments p ON p.id=e.payment_id
+    WHERE e.invoice_id IS NULL OR i.was_issued
 ),
 through_day AS (
     SELECT * FROM movements WHERE day <= (SELECT day FROM cutoff)
@@ -135,8 +142,6 @@ balances AS (
            i.issue_date,s.billed AS total_cents,s.paid AS applied_cents,
            s.billed-s.paid-s.lost AS outstanding_cents,
            CASE WHEN s.voided THEN 'void'
-                WHEN i.status='draft' OR (i.status='void' AND i.issued_on IS NULL
-                     AND i.voided_on IS NOT NULL) THEN 'draft'
                 WHEN i.issued_on IS NULL AND EXISTS (
                              SELECT 1 FROM audit_log a WHERE a.entity='invoice'
                              AND a.entity_id=cast(i.id AS TEXT) AND a.action='invoice.paid'
@@ -147,13 +152,22 @@ balances AS (
     FROM base i JOIN sums s ON s.invoice_id=i.id
     WHERE i.issue_date <= (SELECT day FROM cutoff)
 ),
+adjustments AS (
+    SELECT * FROM events WHERE account='bill' AND kind NOT IN ('invoice','void')
+    AND day <= (SELECT day FROM cutoff)
+),
 documents AS (
     SELECT b.invoice_id AS id,b.number,b.lease_id,b.status,b.period_start,b.period_end,
            b.issue_date,b.due_date,b.total_cents,i.subtotal_cents,i.tax_cents,i.cam_pool_id,i.is_percentage
     FROM balances b JOIN base i ON i.id=b.invoice_id
-),
-adjustments AS (
-    SELECT * FROM through_day WHERE account='bill' AND kind NOT IN ('invoice','void')
+    UNION ALL
+    SELECT i.id,i.number,i.lease_id,
+           CASE WHEN i.voided_on <= (SELECT day FROM cutoff) THEN 'void' ELSE 'draft' END,
+           i.period_start,i.period_end,i.issue_date,i.due_date,
+           i.as_issued_cents+coalesce((
+               SELECT sum(a.amount_cents) FROM adjustments a WHERE a.invoice_id=i.id),0),
+           i.subtotal_cents,i.tax_cents,i.cam_pool_id,i.is_percentage
+    FROM base i WHERE NOT i.was_issued AND i.issue_date <= (SELECT day FROM cutoff)
 ),
 matched AS (
     SELECT payment_id,invoice_id,sum(amount_cents) AS amount_cents

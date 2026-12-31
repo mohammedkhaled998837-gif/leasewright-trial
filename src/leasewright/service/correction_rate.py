@@ -10,20 +10,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 BASIS_POINTS = 10_000
 
 ISSUED_SQL = (
-    "SELECT count(*) AS invoices FROM invoices i JOIN leases l ON l.id = i.lease_id "
-    "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-    "WHERE i.issue_date BETWEEN ? AND ?"
+    "SELECT count(*) AS invoices FROM billings WHERE kind = 'invoice' AND day BETWEEN ? AND ?"
 )
 
 ADJUSTED_SQL = (
-    "SELECT count(*) AS corrections FROM invoice_adjustments a "
-    "JOIN invoices i ON i.id = a.invoice_id "
-    "WHERE a.posted_on BETWEEN ? AND ?"
+    "SELECT count(*) AS corrections FROM billings WHERE kind NOT IN ('invoice', 'void') "
+    "AND day BETWEEN ? AND ?"
 )
 
 
@@ -45,8 +43,9 @@ class CorrectionRateService(AuditedComponent):
     """Two counts: what was issued and what had to be corrected."""
 
     def build(self, *, start: date, end: date) -> CorrectionRate:
-        issued = self._database.query(ISSUED_SQL, (start.isoformat(), end.isoformat()))
-        adjusted = self._database.query(ADJUSTED_SQL, (start.isoformat(), end.isoformat()))
+        window = (start.isoformat(), end.isoformat())
+        issued = movements(self._database, ISSUED_SQL, window)
+        adjusted = movements(self._database, ADJUSTED_SQL, window)
         return CorrectionRate(
             invoices=int(issued[0]["invoices"]),
             corrections=int(adjusted[0]["corrections"]),

@@ -32,7 +32,7 @@ def report_adjust_heavy(
                 row.number,
                 row.lease_code,
                 row.period_start.isoformat(),
-                money_column(row.subtotal_cents),
+                money_column(row.billed_cents),
                 money_column(row.adjustments_cents),
                 str(row.share_bp),
             ]

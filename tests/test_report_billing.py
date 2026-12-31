@@ -485,6 +485,7 @@ def test_the_revenue_mix_says_how_much_of_the_month_was_rent(tmp_path: Path) -> 
         "2026-01-01",
     )
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-02-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     result = run_cli(
         runner,
         db_path,
@@ -525,6 +526,7 @@ def test_the_mix_window_with_nothing_billed_says_so(tmp_path: Path) -> None:
     assert quiet.exit_code == 0, quiet.output
     assert "nothing was billed here" in quiet.output
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-02-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     sheet = tmp_path / "mix.csv"
     exported = run_cli(
         runner,
@@ -689,6 +691,7 @@ def test_the_revenue_mix_is_cut_per_property(tmp_path: Path) -> None:
         "2026-01-01",
     )
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-02-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     result = run_cli(
         runner,
         db_path,
@@ -811,6 +814,7 @@ def test_the_revenue_mix_is_cut_per_quarter_and_year(tmp_path: Path) -> None:
         "2026-01-01",
     )
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-02-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     quarter = run_cli(
         runner,
         db_path,

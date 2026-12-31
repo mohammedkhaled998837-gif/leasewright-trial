@@ -75,6 +75,7 @@ def test_the_ledger_states_every_posting_line_and_its_account(tmp_path: Path) ->
         "2026-01-01",
     )
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-03-01")
+    run_cli(runner, db_path, "invoice", "issue-all")
     result = run_cli(
         runner, db_path, "--json", "report", "ledger", "--from", "2026-01-01", "--to", "2026-12-31"
     )
@@ -128,6 +129,7 @@ def test_the_ledger_states_the_window_per_account(tmp_path: Path) -> None:
         "2026-01-01",
     )
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-03-01")
+    run_cli(runner, db_path, "invoice", "issue-all")
     result = run_cli(
         runner,
         db_path,
@@ -188,6 +190,7 @@ def test_a_charge_stopped_by_date_no_longer_reaches_the_next_invoice(tmp_path: P
         "2026-01-01",
     )
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-02-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     stopped = run_cli(
         runner,
         db_path,
@@ -204,6 +207,7 @@ def test_a_charge_stopped_by_date_no_longer_reaches_the_next_invoice(tmp_path: P
     assert stopped.exit_code == 0, stopped.output
     assert json.loads(stopped.output)["end_date"] == "2026-02-28"
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-04-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     february = run_cli(
         runner, db_path, "--json", "report", "ledger", "--from", "2026-02-01", "--to", "2026-02-28"
     )
@@ -287,6 +291,7 @@ def test_a_billing_run_can_stop_at_a_property(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     invoices = json.loads(result.output)["invoices"]
     assert len(invoices) == 1
+    run_cli(runner, db_path, "invoice", "issue-all")
     ledger = run_cli(
         runner, db_path, "--json", "report", "ledger", "--from", "2026-02-01", "--to", "2026-02-28"
     )
@@ -340,7 +345,9 @@ def test_a_charge_is_revised_from_a_date_with_no_gap_between_the_two_amounts(
     assert payload["current"]["start_date"] == "2026-07-01"
     assert payload["current"]["end_date"] is None
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-06-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-07-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     june = run_cli(
         runner, db_path, "--json", "report", "ledger", "--from", "2026-06-01", "--to", "2026-06-30"
     )
@@ -644,6 +651,7 @@ def test_the_ledger_is_stated_per_property_too(tmp_path: Path) -> None:
     db_path = str(tmp_path / "roll.db")
     seed(runner, db_path)
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-02-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     result = run_cli(
         runner,
         db_path,
@@ -775,6 +783,7 @@ def test_the_ledger_is_stated_per_tenant_too(tmp_path: Path) -> None:
     db_path = str(tmp_path / "roll.db")
     seed(runner, db_path)
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-02-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     result = run_cli(
         runner,
         db_path,

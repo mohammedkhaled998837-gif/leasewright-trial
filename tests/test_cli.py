@@ -390,6 +390,7 @@ def test_an_abatement_shows_up_on_the_invoice_and_the_income_report(
     )
     assert generated.exit_code == 0, generated.output
     assert "1500.00" in generated.output
+    assert run_cli(runner, db_path, "invoice", "issue-all").exit_code == 0
 
     income = run_cli(
         runner,

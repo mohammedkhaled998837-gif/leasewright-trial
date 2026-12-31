@@ -110,7 +110,10 @@ def test_a_late_percentage_bill_stands_on_its_own_day(
     register = RegisterService(database, audit)
     january = register.register(from_date=JANUARY.start, to_date=JANUARY.end)
     PeriodStore(database, audit).close(month="2026-01", actor="trial", occurred_at=FEB_3)
-    _bill(database, audit, active_lease, FEB_10, day=date(2026, 1, 31))
+    raised = _bill(database, audit, active_lease, FEB_10, day=date(2026, 1, 31))
+    invoices = InvoiceStore(database, audit)
+    late = invoices.by_number(str(raised.invoice_number))
+    invoices.issue(late.id, actor="trial", occurred_at=FEB_10)
     assert register.register(from_date=JANUARY.start, to_date=JANUARY.end) == january
     february = register.register(from_date=date(2026, 2, 1), to_date=date(2026, 2, 28))
     assert [row.invoices for row in february] == [1]

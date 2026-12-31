@@ -33,7 +33,7 @@ SEPARATE_BILL_TAX_OPTION = click.option(
     "--tax-rate-bp",
     default=None,
     type=click.IntRange(0, 10_000),
-    help="For a new bill. Defaults to the lease's rate, then $LEASEWRIGHT_TAX_RATE_BP, then zero.",
+    help="For a new bill. Defaults to the lease's rate, then $LEASEWRIGHT_TAX_RATE_BP.",
 )
 
 REASON_OPTION = click.option("--reason", required=True)

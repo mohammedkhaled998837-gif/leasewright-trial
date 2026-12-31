@@ -18,19 +18,28 @@ All notable changes to this project are documented here. The format follows
 - `owner-statement` and `report cash` show the net tax, and "still uncollected this period"
   includes it.
 - `cam reconcile --json` gives the open difference as `true_up_cents` and the settled part as
-  `applied_cents`.
+  `applied_cents`. The table shows both.
+- A bill counts from its issue. The money reports and the tenant's statement leave drafts out, a
+  month that holds one is not ready to close, and a draft estimate stops the settlement of its year.
+- `invoice adjust` needs `--taxable` or `--exempt` for an amount added to a bill that charged tax.
+- `adjust-heavy` measures a correction and its bill with their tax. The column is `billed_cents`.
 
 ### Added
 
 - `cam true-up --apply` raises a bill of its own, dated that day, for a lease without a CAM
   invoice in the pool's year, tenants who have left included.
-- `cam true-up` and `lease percentage-rent bill` take `--tax-rate-bp` for a new bill, and say so
-  when a taxable charge found no rate.
+- `cam true-up` and `lease percentage-rent bill` take `--tax-rate-bp` for a new bill. When a taxable
+  charge finds no rate the preview says so and `--apply` is refused.
 
 ### Fixed
 
 - Rent, abatements and percentage rent follow the `--taxable` flag of their charge code. Issued
   bills stay as they are, and a replacement keeps the flags of the first bill.
+- A shared-cost or percentage rent credit on a paid bill frees the payment it no longer needs. A
+  shared-cost credit larger than the last bill's charge goes on to the earlier ones.
+- A credit note gives back the tax of an amount added later.
+- `owner export --property` writes that property only.
+- `revenue-mix` shows the taxed share of a negative month.
 - A voided true-up bill can be replaced. A bill that settled a closed pool can't be voided any more.
 - A termination frees the unit after its last day, and the vacancy reports count from there.
 - `tax-summary` names the months, `deposit-runway` gives months of rent, the register's last line

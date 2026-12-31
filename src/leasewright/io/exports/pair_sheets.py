@@ -606,7 +606,7 @@ ADJUST_HEAVY_COLUMNS = (
     "number",
     "lease_code",
     "period_start",
-    "subtotal_cents",
+    "billed_cents",
     "adjustments_cents",
     "share_bp",
 )
@@ -621,7 +621,7 @@ def adjust_heavy_csv(rows: list[HeavyAdjustRow]) -> str:
             "number": row.number,
             "lease_code": row.lease_code,
             "period_start": row.period_start.isoformat(),
-            "subtotal_cents": row.subtotal_cents,
+            "billed_cents": row.billed_cents,
             "adjustments_cents": row.adjustments_cents,
             "share_bp": row.share_bp,
         },

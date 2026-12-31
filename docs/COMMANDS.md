@@ -165,7 +165,8 @@ leasewright lease percentage-rent assess LEASE_CODE [--day YYYY-MM-DD]
 
 Percentage rent is assessed on the cumulative sales of a lease year against the
 annual breakpoint, and the assessment reports the adjustment against what has
-already been billed. A downward revision produces a credit rather than a silent
+already been billed. A new bill needs a tax rate when its charge code is taxable: from
+`--tax-rate-bp`, the lease or `$LEASEWRIGHT_TAX_RATE_BP`. A downward revision produces a credit rather than a silent
 zero. `--rate-bp` is basis points, so 6% is `600`.
 
 `bill --apply` raises one invoice per lease year, numbered with the year's first month and `-PR`,
@@ -219,7 +220,7 @@ annual charge bills once per cycle, in the period that starts it.
 leasewright invoice generate --lease LEASE_CODE [--day YYYY-MM-DD] [--tax-rate-bp 0] [--due-days 30]
 leasewright invoice preview [--day YYYY-MM-DD] [--tax-rate-bp N] [--due-days N] [--csv PATH]
 leasewright invoice generate-all [--day YYYY-MM-DD] [--tax-rate-bp 0] [--due-days 30] [--property PROPERTY_CODE]
-leasewright invoice adjust NUMBER --amount-cents N --reason TEXT
+leasewright invoice adjust NUMBER --amount-cents N [--taxable|--exempt] --reason TEXT
 leasewright invoice write-off NUMBER --amount-cents N --reason TEXT
 leasewright invoice write-off-reverse NUMBER --reason TEXT
 leasewright invoice credit-note NUMBER --amount-cents N --reason TEXT
@@ -247,10 +248,18 @@ The unit becomes vacant at handback, and the first empty day is the next day.
 
 `invoice list` returns the newest period first, and its
 `--from`/`--to` bounds compare against the period an invoice covers rather than
-the day it was raised. `invoice adjust` moves the total without touching the
-lines: the amount is negative for a credit, a reason is required, and an
-adjustment is refused if it would take the invoice below zero or below what has
-already been paid. `invoice credit-note` credits a tenant: it takes a positive amount, stores it as a
+the day it was raised.
+
+`invoice generate` writes a draft. A draft is not billed yet, so no money report counts it
+and the tenant's statement does not show it. Both start with `invoice issue`. `report
+invoice-unissued` lists the drafts, and `report close-check` and `cam reconcile` say when
+one is waiting.
+
+`invoice adjust` moves the total without touching the lines, and a reason is required. An
+added amount is before tax. On a bill that charged tax, `--taxable` adds the tax at that
+bill's own rate on top and `--exempt` adds none; one of the two is required. A negative
+amount is a credit and includes its tax. An adjustment is refused if it would take the
+invoice below zero or below what has already been paid. `invoice credit-note` credits a tenant: it takes a positive amount, stores it as a
 negative adjustment with its reason, and refuses anything that would take the
 invoice below zero or below what has already been paid. The credit appears on
 `invoice show` and as its own line on the tenant statement.
@@ -366,17 +375,21 @@ says the year is done and an unbilled difference says it is not.
 
 `cam true-up POOL_ID [--apply]` takes the difference the reconciliation found and puts it
 on the lease's last CAM invoice for the pool's fiscal year. A positive amount bills the
-shortfall and a negative amount credits the overpayment. If the lease had no estimate,
+shortfall and a negative amount credits the overpayment. A credit larger than the charge on
+that invoice goes on to the one before it. A payment the smaller bill no longer needs goes
+back to the unapplied balance, to be applied again or refunded. If the lease had no estimate,
 the command issues a separate bill today using the configured CAM code, even after
 handback. That bill belongs to this pool alone. Its tax rate is `--tax-rate-bp`, then the
-lease's rate, then `$LEASEWRIGHT_TAX_RATE_BP`; the note says so when a taxable code found
-none. A correction of an earlier bill keeps that bill's own rate. Without `--apply` it previews the result. An
+lease's rate, then `$LEASEWRIGHT_TAX_RATE_BP`. When a taxable code finds none, the preview
+says so and `--apply` is refused until a rate is given; `--tax-rate-bp 0` means no tax. A
+correction of an earlier bill keeps that bill's own rate. Without `--apply` it previews the result. An
 applied true-up is recorded, so the reconciliation reads zero afterwards instead of
 asking for the same money twice.
 
 `cam reconcile` compares each lease's allocation with the
-CAM its invoices actually collected and reports the true-up: positive to bill,
-negative to credit. In JSON, `true_up_cents` is the outstanding difference and
+CAM its issued invoices billed and reports the true-up: positive to bill,
+negative to credit. A CAM bill of the year that is still a draft is named and not counted,
+and it has to be issued or voided before the year is settled or closed. In JSON, `true_up_cents` is the outstanding difference and
 `applied_cents` is the amount already posted.
 
 `cam estimates` bills each lease its share of one month of the pool's budget: the budget over twelve, split using the CAM allocation basis, one lease charge per lease for that month, and `--apply` writes them so the next invoice carries the CAM estimate. `cam budget` revises what a pool is expected to cost and records the reason with the previous figure; it refuses a negative budget and a closed pool, because a closed year keeps the budget it was measured against. `cam variance` puts each pool of one property and year against the budget it was set: what it

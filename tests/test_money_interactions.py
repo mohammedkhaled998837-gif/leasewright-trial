@@ -365,6 +365,7 @@ def test_rebill_keeps_old_tax_unless_explicitly_changed(clerk: Book) -> None:
     clerk.run(f"invoice void {BILL}")
     new = clerk.run("invoice generate --lease L-1 --day 2026-01-05")["invoice"]
     assert (new["total_cents"], new["tax_cents"]) == (100_000, 1000)
+    clerk.run("invoice issue-all")
     assert clerk.report("register", FEB)["totals"]["total_cents"] == 0
 
 

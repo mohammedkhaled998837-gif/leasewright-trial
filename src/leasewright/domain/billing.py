@@ -281,18 +281,18 @@ def assemble_invoice(
     )
 
 
-def separate_bill_rate(lease: Lease, *, typed: int | None, default: int) -> int:
-    """The rate for a bill outside the monthly run: typed, then the lease's, then the default."""
+def separate_bill_rate(lease: Lease, *, typed: int | None, default: int) -> int | None:
+    """The rate for a bill outside the monthly run: typed, then the lease's, then the default.
+
+    ``None`` when nobody ever gave one. A zero that was typed is an answer; a default left at
+    zero is not.
+    """
     if typed is not None:
         return typed
-    return default if lease.tax_rate_bp is None else lease.tax_rate_bp
+    return (default or None) if lease.tax_rate_bp is None else lease.tax_rate_bp
 
 
-def untaxed_note(draft: InvoiceDraft) -> str:
-    """What to add to a bill's note when its charge is taxable and no rate was known."""
-    if draft.tax_rate_bp or not any(line.taxable for line in draft.lines):
-        return ""
-    return "; no tax on it, because no rate is known: void it and give --tax-rate-bp"
+RATE_NEEDED = "no tax rate is known: give --tax-rate-bp (0 for no tax)"
 
 
 def billing_period(lease: Lease, day: date) -> Period:

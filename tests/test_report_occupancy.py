@@ -473,6 +473,7 @@ def test_each_lease_states_what_it_was_billed_in_the_window(tmp_path: Path) -> N
         "2026-01-01",
     )
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-02-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     result = run_cli(
         runner,
         db_path,
@@ -533,6 +534,7 @@ def test_the_lease_costs_are_added_up_per_property(tmp_path: Path) -> None:
         "2026-01-01",
     )
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-02-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     result = run_cli(
         runner,
         db_path,
@@ -576,6 +578,7 @@ def test_the_lease_costs_are_added_up_per_tenant(tmp_path: Path) -> None:
     db_path = str(tmp_path / "roll.db")
     seed(runner, db_path)
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-02-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     result = run_cli(
         runner,
         db_path,
@@ -635,6 +638,7 @@ def test_the_lease_costs_are_stated_per_quarter_and_year(tmp_path: Path) -> None
         "2026-01-01",
     )
     run_cli(runner, db_path, "invoice", "generate-all", "--day", "2026-02-10")
+    run_cli(runner, db_path, "invoice", "issue-all")
     quarter = run_cli(
         runner,
         db_path,

@@ -115,6 +115,7 @@ def test_a_credit_keeps_the_rate_the_invoice_charged_not_todays(
         tax_rate_bp=2_000,
     )
     assert february.tax_cents == 10_000
+    InvoiceStore(database, audit).issue(february.id, actor="trial", occurred_at=STAMP)
 
     InvoiceStore(database, audit).adjust(
         taxable_invoice.id,

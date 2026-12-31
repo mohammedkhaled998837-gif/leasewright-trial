@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from leasewright.calendar_math import Period
 from leasewright.errors import RuleViolation
 from leasewright.models.enums import CamPoolStatus, ChargeKind, InvoiceStatus
 from leasewright.store.cam import CamPoolStore
@@ -36,6 +37,7 @@ class Reconciliation:
     fiscal_year: int
     total_cents: int
     rows: tuple[ReconciliationRow, ...]
+    drafts: tuple[str, ...] = ()
 
     @property
     def billed_cents(self) -> int:
@@ -63,13 +65,14 @@ class CamReconciliationService(AuditedComponent):
                 "SELECT i.lease_id, COALESCE(sum(il.amount_cents), 0) AS billed "
                 "FROM invoice_lines il JOIN invoices i ON i.id = il.invoice_id "
                 "JOIN charge_codes c ON c.id = il.charge_code_id "
-                "WHERE c.kind = ? AND i.cam_pool_id IS NULL AND i.status != ? "
+                "WHERE c.kind = ? AND i.cam_pool_id IS NULL AND i.status NOT IN (?, ?) "
                 "AND i.period_start >= ? "
                 "AND i.period_end <= ? AND i.lease_id IN ("
                 "SELECT lease_id FROM cam_allocations WHERE pool_id = ?) "
                 "GROUP BY i.lease_id",
                 (
                     ChargeKind.CAM.value,
+                    InvoiceStatus.DRAFT.value,
                     InvoiceStatus.VOID.value,
                     period.start.isoformat(),
                     period.end.isoformat(),
@@ -110,4 +113,24 @@ class CamReconciliationService(AuditedComponent):
             fiscal_year=pool.fiscal_year,
             total_cents=pool.total_cents,
             rows=rows,
+            drafts=self._drafts(pool_id, period),
         )
+
+    def _drafts(self, pool_id: int, period: Period) -> tuple[str, ...]:
+        """Estimates written for the year and never sent, which no tenant has been billed for."""
+        rows = self._database.query(
+            "SELECT DISTINCT i.number FROM invoice_lines il "
+            "JOIN invoices i ON i.id = il.invoice_id "
+            "JOIN charge_codes c ON c.id = il.charge_code_id "
+            "WHERE c.kind = ? AND i.cam_pool_id IS NULL AND i.status = ? "
+            "AND i.period_start >= ? AND i.period_end <= ? AND i.lease_id IN ("
+            "SELECT lease_id FROM cam_allocations WHERE pool_id = ?) ORDER BY i.number",
+            (
+                ChargeKind.CAM.value,
+                InvoiceStatus.DRAFT.value,
+                period.start.isoformat(),
+                period.end.isoformat(),
+                pool_id,
+            ),
+        )
+        return tuple(str(row["number"]) for row in rows)

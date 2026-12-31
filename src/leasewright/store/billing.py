@@ -218,6 +218,13 @@ class InvoiceStore(InvoiceRecords):
                     invoice_id,
                 ),
             )
+            if target is InvoiceStatus.ISSUED and day:
+                # A correction made to the draft goes out with it, not on an earlier day.
+                self._database.execute(
+                    "UPDATE invoice_adjustments SET posted_on = ? "
+                    "WHERE invoice_id = ? AND posted_on < ?",
+                    (day.isoformat(), invoice_id, day.isoformat()),
+                )
             self._audit.record(
                 actor=actor,
                 action=f"invoice.{target.value}",
@@ -316,42 +323,18 @@ class InvoiceStore(InvoiceRecords):
             return 0
         return apply_ratio(invoice.tax_cents, 10_000, taxable)
 
-    def adjust_supply(
-        self,
-        invoice_id: int,
-        *,
-        amount_cents: int,
-        taxable: bool,
-        source: str,
-        reason: str,
-        actor: str,
-        occurred_at: str,
-    ) -> Invoice:
-        """Correct a known pre-tax charge at its issue rate, rounding the new base once."""
-        invoice = self.get(invoice_id)
-        original = sum(line.amount_cents for line in self.lines(invoice_id) if line.taxable)
-        delta = amount_cents if taxable else 0
-        tax = 0
-        if delta:
-            rate = self.issue_rate(invoice, original)
-            base = original + int(
-                self._database.scalar(
-                    "SELECT sum(taxable_cents) FROM invoice_adjustments WHERE invoice_id=?",
-                    (invoice_id,),
-                )
-                or 0
+    def supply_tax(self, invoice: Invoice, amount_cents: int) -> int:
+        """The tax a pre-tax correction moves at the issue rate, rounding the new base once."""
+        original = sum(line.amount_cents for line in self.lines(invoice.id) if line.taxable)
+        rate = self.issue_rate(invoice, original)
+        base = original + int(
+            self._database.scalar(
+                "SELECT sum(taxable_cents) FROM invoice_adjustments WHERE invoice_id=?",
+                (invoice.id,),
             )
-            tax = apply_ratio(base + delta, rate, 10_000) - apply_ratio(base, rate, 10_000)
-        return self.adjust(
-            invoice_id,
-            amount_cents=amount_cents + tax,
-            taxable_cents=delta,
-            tax_cents=tax,
-            reason=reason,
-            source=source,
-            actor=actor,
-            occurred_at=occurred_at,
+            or 0
         )
+        return apply_ratio(base + amount_cents, rate, 10_000) - apply_ratio(base, rate, 10_000)
 
     def _credit_split(self, invoice: Invoice, amount_cents: int) -> CreditSplit:
         """What a credit on this invoice takes back, at the rate it charged at issue."""
@@ -369,11 +352,18 @@ class InvoiceStore(InvoiceRecords):
             "FROM invoice_adjustments WHERE invoice_id = ? AND amount_cents<0",
             (invoice.id,),
         )
+        # A taxed amount added later is part of what a credit can take back.
+        added = self._database.query_one(
+            "SELECT coalesce(sum(tax_cents),0) AS tax, coalesce(sum(taxable_cents),0) AS taxable "
+            "FROM invoice_adjustments WHERE invoice_id = ? AND amount_cents>0",
+            (invoice.id,),
+        )
+        more_tax, more_base = (added["tax"], added["taxable"]) if added else (0, 0)
         return credit_split(
             amount_cents=amount_cents,
-            subtotal_cents=invoice.subtotal_cents,
-            taxable_base_cents=int(base or 0),
-            invoice_tax_cents=invoice.tax_cents,
+            subtotal_cents=invoice.subtotal_cents + more_base,
+            taxable_base_cents=int(base or 0) + more_base,
+            invoice_tax_cents=invoice.tax_cents + more_tax,
             already_credited_tax_cents=int(credited[0] or 0) if credited else 0,
             already_credited_base_cents=int(credited[1] or 0) if credited else 0,
             prior_gross_cents=int(credited[2] or 0) if credited else 0,

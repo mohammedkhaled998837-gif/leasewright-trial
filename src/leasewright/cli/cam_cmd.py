@@ -213,6 +213,12 @@ def cam_close(app: AppContext, pool_id: int, note: str | None) -> tuple[int, str
     """Close a pool's year once every difference has been billed or credited."""
     with app.database.transaction():
         rows = CamReconciliationService(app.database, app.audit).reconcile(pool_id)
+        if rows.drafts:
+            raise RuleViolation(
+                f"still a draft, so not counted in the year: {', '.join(rows.drafts)}; "
+                "issue or void it first",
+                pool_id=pool_id,
+            )
         outstanding = [row for row in rows.rows if row.difference_cents]
         if outstanding:
             described = ", ".join(row.lease_code for row in outstanding)

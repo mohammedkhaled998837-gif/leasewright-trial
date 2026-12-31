@@ -210,12 +210,13 @@ def cam_reconcile(app: AppContext, pool_id: int) -> tuple[int, str]:
     """Compare each lease's allocation with what its invoices collected."""
     result = CamReconciliationService(app.database, app.audit).reconcile(pool_id)
     body = table(
-        ["lease", "allocated", "billed", "true-up"],
+        ["lease", "allocated", "billed", "applied", "true-up"],
         [
             [
                 row.lease_code,
                 money_column(row.allocated_cents),
                 money_column(row.billed_cents),
+                money_column(row.true_up_cents),
                 money_column(row.difference_cents),
             ]
             for row in result.rows
@@ -225,7 +226,9 @@ def cam_reconcile(app: AppContext, pool_id: int) -> tuple[int, str]:
         [
             f"pool total  {money_column(result.total_cents)}",
             f"billed      {money_column(result.billed_cents)}",
+            f"applied     {money_column(result.true_up_cents)}",
             f"true-up     {money_column(result.difference_cents)}",
+            *(f"not counted {number} is still a draft" for number in result.drafts),
         ]
     )
     payload = {

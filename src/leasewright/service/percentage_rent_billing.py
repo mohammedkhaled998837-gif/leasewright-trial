@@ -16,17 +16,19 @@ from datetime import date
 from leasewright.calendar_math import Period
 from leasewright.domain.billing import (
     PERCENTAGE_RENT_SOURCE,
+    RATE_NEEDED,
     BillingLine,
     InvoiceDraft,
     assemble_invoice,
     percentage_rent_number,
     separate_bill_rate,
-    untaxed_note,
 )
 from leasewright.errors import RuleViolation
 from leasewright.metrics import PERCENTAGE_RENT_BILLED, Counters
 from leasewright.models.enums import ChargeKind
 from leasewright.models.lease import Lease
+from leasewright.models.portfolio import ChargeCode
+from leasewright.service.bill_correction import BillCorrectionService
 from leasewright.store.billing import InvoiceStore
 from leasewright.store.charge_codes import ChargeCodeStore
 from leasewright.store.leases import LeaseStore
@@ -97,16 +99,19 @@ class PercentageRentBillingService(AuditedComponent):
             )
             if existing is not None:
                 invoice_number = self._number(int(existing["id"]))
+            rate = separate_bill_rate(lease, typed=tax_rate_bp, default=default_tax_rate_bp)
             note = "not applied"
+            if existing is None and rate is None and self._taxable():
+                if apply:
+                    raise RuleViolation(f"{lease.code}: {RATE_NEEDED}", lease_code=lease.code)
+                note = RATE_NEEDED
             if apply:
                 invoice_number, note = self._apply(
                     lease_id=lease.id,
                     lease_code=lease.code,
                     year=year,
                     adjustment=adjustment,
-                    tax_rate_bp=separate_bill_rate(
-                        lease, typed=tax_rate_bp, default=default_tax_rate_bp
-                    ),
+                    tax_rate_bp=rate or 0,
                     existing=None if existing is None else int(existing["id"]),
                     actor=actor,
                     occurred_at=occurred_at,
@@ -140,7 +145,7 @@ class PercentageRentBillingService(AuditedComponent):
                 PERCENTAGE_RENT_BILLED, occurred_at=occurred_at
             )
             if existing is not None:
-                adjusted = invoices.adjust_supply(
+                adjusted = BillCorrectionService(self._database, self._audit).correct(
                     existing,
                     amount_cents=adjustment,
                     taxable=any(line.taxable for line in invoices.lines(existing)),
@@ -157,15 +162,14 @@ class PercentageRentBillingService(AuditedComponent):
             raised = invoices.create_from_draft(draft, actor=actor, occurred_at=occurred_at)
             return (
                 raised.number,
-                f"raised invoice {raised.number} for the year's rent{untaxed_note(draft)}",
+                f"raised invoice {raised.number} for the year's rent",
             )
 
     def _draft(
         self, lease: Lease, year: Period, adjustment: int, raised_on: date, tax_rate_bp: int
     ) -> InvoiceDraft:
         """The year's bill, dated by the day it is raised."""
-        codes = ChargeCodeStore(self._database, self._audit).all()
-        code = next((item for item in codes if item.kind is ChargeKind.PERCENTAGE_RENT), None)
+        code = self._code()
         if code is None:
             raise RuleViolation(
                 "no charge code of kind 'percentage_rent' is configured",
@@ -189,6 +193,14 @@ class PercentageRentBillingService(AuditedComponent):
             tax_rate_bp=tax_rate_bp,
         )
         return replace(draft, number=percentage_rent_number(lease.code, year))
+
+    def _code(self) -> ChargeCode | None:
+        codes = ChargeCodeStore(self._database, self._audit).all()
+        return next((item for item in codes if item.kind is ChargeKind.PERCENTAGE_RENT), None)
+
+    def _taxable(self) -> bool:
+        code = self._code()
+        return code is not None and code.taxable
 
     def _number(self, invoice_id: int) -> str:
         row = self._database.query_one("SELECT number FROM invoices WHERE id = ?", (invoice_id,))

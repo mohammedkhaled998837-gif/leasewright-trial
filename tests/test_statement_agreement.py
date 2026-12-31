@@ -283,7 +283,7 @@ def test_bounce_is_a_second_cash_movement(mixed: Book, close: bool) -> None:
         ("credit-note L-1/2026-01 --amount-cents 11200 --reason error", 100_800),
         ("void L-1/2026-01", 0),
         ("write-off L-1/2026-01 --amount-cents 5000 --reason loss", 107_000),
-        ("adjust L-1/2026-01 --amount-cents 5000 --reason increase", 117_000),
+        ("adjust L-1/2026-01 --amount-cents 5000 --exempt --reason increase", 117_000),
     ],
 )
 def test_close_only_blocks_the_posting_month(mixed: Book, correction: str, owed: int) -> None:

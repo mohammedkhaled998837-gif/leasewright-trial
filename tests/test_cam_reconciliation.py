@@ -181,7 +181,7 @@ def test_a_lease_with_no_cam_invoice_gets_a_separate_bill(
     pool: tuple[int, Lease], database: Database, audit: AuditTrail
 ) -> None:
     rows = CamTrueUpService(database, audit).true_up(
-        pool[0], apply=True, actor="trial", occurred_at=STAMP
+        pool[0], apply=True, tax_rate_bp=0, actor="trial", occurred_at=STAMP
     )
     assert rows[0].applied
     assert rows[0].difference_cents == 700_000

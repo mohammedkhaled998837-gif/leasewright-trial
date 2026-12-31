@@ -95,11 +95,11 @@ DISTRIBUTION_COLUMNS = (
 )
 
 
-def distributions_csv(service: OwnerDistributionService) -> str:
+def distributions_csv(service: OwnerDistributionService, property_code: str | None = None) -> str:
     """One row per distribution, with the reason when one was reversed."""
     return write_sheet(
         DISTRIBUTION_COLUMNS,
-        (_distribution_record(item) for item in service.all()),
+        (_distribution_record(item) for item in service.all(property_code=property_code)),
     )
 
 

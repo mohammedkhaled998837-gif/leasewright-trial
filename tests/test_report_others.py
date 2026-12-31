@@ -1530,6 +1530,7 @@ def test_the_cost_is_stated_against_the_rent_it_rides_on(tmp_path: Path) -> None
     db_path = str(tmp_path / "roll.db")
     seed(runner, db_path)
     run_cli(runner, db_path, "invoice", "generate", "--lease", "L-1", "--day", "2026-03-01")
+    run_cli(runner, db_path, "invoice", "issue-all")
     result = run_cli(
         runner,
         db_path,

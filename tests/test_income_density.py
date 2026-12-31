@@ -14,6 +14,7 @@ def test_the_income_is_read_against_the_let_area(tmp_path: Path) -> None:
     db_path = str(tmp_path / "roll.db")
     seed(runner, db_path)
     run_cli(runner, db_path, "invoice", "generate", "--lease", "L-1", "--day", "2026-03-01")
+    assert run_cli(runner, db_path, "invoice", "issue-all").exit_code == 0
     result = run_cli(
         runner,
         db_path,

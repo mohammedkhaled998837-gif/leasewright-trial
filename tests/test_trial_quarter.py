@@ -113,6 +113,7 @@ def test_taxable_rent_and_first_bill_terms(roll: Book) -> None:
     assert bill["invoice"]["issue_date"] == roll.day
     assert bill["invoice"]["tax_cents"] == 20000
     assert bill["lines"][0]["taxable"]
+    roll.run("invoice issue-all")
     roll.run("invoice credit-note L1/2026-10 --amount-cents 35750 --reason return")
     assert roll.report("tax-summary", JANUARY)[0]["tax_cents"] == -3250
 
@@ -170,7 +171,7 @@ def test_two_pools_raise_separate_bills_once_for_departed_tenants(quarter: Book)
         quarter.run(f"cam post {pool}")
         assert quarter.run(f"cam reconcile {pool}")["true_up_cents"] == 1200000
         assert not any(row["applied"] for row in quarter.run(f"cam true-up {pool}"))
-        rows = quarter.run(f"cam true-up {pool} --apply")
+        rows = quarter.run(f"cam true-up {pool} --apply --tax-rate-bp 0")
         assert [r["difference_cents"] for r in rows] == [600000, 360000, 240000]
         left = quarter.run("invoice show " + rows[2]["invoice_number"])["invoice"]
         assert (left["issue_date"], left["status"], left["total_cents"]) == (
@@ -254,7 +255,7 @@ def test_owner_and_cash_include_net_tax_on_both_sides(quarter: Book) -> None:
     quarter.run("payment unapply 4 --reason wrong")
     quarter.run("invoice credit-note L1/2026-11 --amount-cents 10000 --reason wrong")
     quarter.run("payment apply 4")
-    quarter.run("invoice adjust L1/2026-10 --amount-cents 5000 --reason short")
+    quarter.run("invoice adjust L1/2026-10 --amount-cents 5000 --exempt --reason short")
     quarter.run("invoice void L2/2026-12")
     quarter.run("invoice generate --lease L2 --day 2026-12-15 --tax-rate-bp 1000")
     quarter.run("invoice issue-all")
@@ -365,7 +366,8 @@ def test_cam_year_uses_the_property_start_month(roll: Book) -> None:
     roll.run("cam post 1")
     row = roll.run("cam reconcile 1")["rows"][0]
     assert row["true_up_cents"] == 550000
-    assert roll.run("cam true-up 1 --apply")[0]["invoice_number"] == "L1/2027-02"
+    settled = roll.run("cam true-up 1 --apply --tax-rate-bp 2000")
+    assert settled[0]["invoice_number"] == "L1/2027-02"
     # 3090 exempt plus 250 parking and 6000 CAM, both taxed at the original 10%.
     assert roll.run("invoice show L1/2027-02")["invoice"]["total_cents"] == 996500
     roll.run("cam close 1")
@@ -426,14 +428,15 @@ def test_a_clean_month_reports_zero_corrections(roll: Book) -> None:
     assert "corrections per 100 invoices  100.00" in text(roll, report)
 
 
-def test_a_separate_shared_cost_bill_takes_a_rate_or_says_it_found_none(roll: Book) -> None:
+def test_a_separate_shared_cost_bill_needs_a_rate(roll: Book) -> None:
     roll.run("charge-code update --code CAM --taxable")
     roll.day = "2027-01-14"
     create_pool(roll)
     roll.run("cam allocate 1 --as-of 2026-11-30")
     roll.run("cam post 1")
-    first = roll.run("cam true-up 1 --apply")
-    assert all("--tax-rate-bp" in row["note"] for row in first)
+    assert all("--tax-rate-bp" in row["note"] for row in roll.run("cam true-up 1"))
+    roll.run("cam true-up 1 --apply", refuse="l1, l2, l3: no tax rate is known")
+    first = roll.run("cam true-up 1 --apply --tax-rate-bp 0")
     for row in first:
         assert roll.run("invoice show " + row["invoice_number"])["invoice"]["tax_cents"] == 0
         roll.run("invoice void " + row["invoice_number"])
@@ -450,7 +453,7 @@ def test_a_separate_shared_cost_bill_takes_a_rate_or_says_it_found_none(roll: Bo
     roll.run("invoice void " + again[0]["invoice_number"], refuse="invoice credit-note")
 
 
-def test_a_separate_sales_bill_takes_a_rate_or_says_it_found_none(roll: Book) -> None:
+def test_a_separate_sales_bill_needs_a_rate(roll: Book) -> None:
     roll.run("charge-code create --code PR --kind percentage_rent --name Sales --taxable")
     roll.run("lease percentage-rent set L1 --breakpoint-cents 10000000 --rate-bp 600")
     roll.day = "2027-02-03"
@@ -458,8 +461,10 @@ def test_a_separate_sales_bill_takes_a_rate_or_says_it_found_none(roll: Book) ->
         "lease percentage-rent report L1 --from 2027-01-01 --to 2027-01-31 --sales-cents 15000000"
     )
     bill = "lease percentage-rent bill L1 --day 2027-01-31 --apply"
-    first = roll.run(bill)
-    assert "--tax-rate-bp" in first["note"]
+    assert "--tax-rate-bp" in roll.run(bill.removesuffix(" --apply"))["note"]
+    roll.run(bill, refuse="l1: no tax rate is known")
+    first = roll.run(bill + " --tax-rate-bp 0")
+    assert roll.run("invoice show " + first["invoice_number"])["invoice"]["tax_cents"] == 0
     roll.run("invoice void " + first["invoice_number"])
     again = roll.run(bill + " --tax-rate-bp 1000")
     assert "--tax-rate-bp" not in again["note"]

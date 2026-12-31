@@ -15,6 +15,7 @@ def test_a_tenant_is_worth_what_it_was_billed_over_its_months(tmp_path: Path) ->
     seed(runner, db_path)
     for day in ("2026-01-01", "2026-02-01"):
         run_cli(runner, db_path, "invoice", "generate", "--lease", "L-1", "--day", day)
+    run_cli(runner, db_path, "invoice", "issue-all")
     result = run_cli(runner, db_path, "--json", "report", "tenant-value")
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)

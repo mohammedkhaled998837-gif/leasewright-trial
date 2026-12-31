@@ -85,7 +85,7 @@ class KindRow:
     @property
     def taxable_bp(self) -> int:
         """How much of this kind carried tax, which is what a filing asks first."""
-        if self.billed_cents <= 0:
+        if not self.billed_cents:
             return 0
         return self.taxable_cents * BASIS_POINTS // self.billed_cents
 
@@ -127,7 +127,7 @@ class PeriodMix:
     @property
     def taxable_bp(self) -> int:
         """How much of the period's billing carried tax, which is what a filing asks first."""
-        if self.billed_cents <= 0:
+        if not self.billed_cents:
             return 0
         return self.taxable_cents * BASIS_POINTS // self.billed_cents
 

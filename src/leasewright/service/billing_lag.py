@@ -11,13 +11,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 LAG_SQL = (
     "SELECT i.number, i.period_end, i.issue_date, p.code AS property_code "
-    "FROM invoices i JOIN leases l ON l.id = i.lease_id JOIN units u ON u.id = l.unit_id "
+    "FROM billings m JOIN invoices i ON i.id = m.invoice_id JOIN leases l "
+    "ON l.id = i.lease_id JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "WHERE i.issue_date BETWEEN ? AND ? AND (? IS NULL OR p.code = ?) "
+    "WHERE m.kind = 'invoice' AND i.issue_date BETWEEN ? AND ? AND (? IS NULL OR p.code = ?) "
     "ORDER BY i.issue_date, i.number"
 )
 
@@ -57,8 +59,10 @@ class BillingLagService(AuditedComponent):
     def rows(
         self, *, start: date, end: date, property_code: str | None = None
     ) -> tuple[list[LagRow], LagTotal]:
-        found = self._database.query(
-            LAG_SQL, (start.isoformat(), end.isoformat(), property_code, property_code)
+        found = movements(
+            self._database,
+            LAG_SQL,
+            (start.isoformat(), end.isoformat(), property_code, property_code),
         )
         rows = [
             LagRow(

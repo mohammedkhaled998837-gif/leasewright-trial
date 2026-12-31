@@ -15,12 +15,19 @@ from datetime import date
 from leasewright.money import format_cents
 from leasewright.service.arrears import ArrearsService
 from leasewright.service.cash_receipts import CashReceiptsService
+from leasewright.service.movements import movements
 from leasewright.service.register import RegisterService
 from leasewright.service.vacancy import VacancyService
 from leasewright.wiring import AuditedComponent
 
 READY = "ready"
 ATTENTION = "attention"
+
+DRAFTS_SQL = (
+    "SELECT count(*) AS drafts FROM base i JOIN leases l ON l.id = i.lease_id "
+    "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
+    "WHERE i.status = 'draft' AND i.posting_day BETWEEN ? AND ? AND (? IS NULL OR p.code = ?)"
+)
 
 
 @dataclass(frozen=True)
@@ -42,6 +49,13 @@ class CloseCheckService(AuditedComponent):
             from_date=period_start, to_date=period_end, property_code=property_code
         )
         billed = sum(row.invoices for row in register)
+        drafts = int(
+            movements(
+                self._database,
+                DRAFTS_SQL,
+                (period_start.isoformat(), period_end.isoformat(), property_code, property_code),
+            )[0]["drafts"]
+        )
         open_money = sum(row.outstanding_cents for row in register)
         receipts = CashReceiptsService(self._database, self._audit).receipts(
             period_start=period_start, period_end=period_end, property_code=property_code
@@ -58,8 +72,9 @@ class CloseCheckService(AuditedComponent):
         return [
             CloseCheckRow(
                 check="billing",
-                state=READY if billed > 0 else ATTENTION,
-                detail=f"{billed} invoice(s) billed in the month",
+                state=READY if billed > 0 and not drafts else ATTENTION,
+                detail=f"{billed} invoice(s) billed in the month"
+                + (f", {drafts} still a draft and not counted" if drafts else ""),
             ),
             CloseCheckRow(
                 check="unapplied cash",

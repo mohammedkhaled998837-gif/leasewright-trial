@@ -10,16 +10,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 
-from leasewright.money import Cents
+from leasewright.money import Cents, apply_ratio
 from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 HEAVY_SQL = (
-    "SELECT i.number, l.code AS lease_code, i.period_start, i.subtotal_cents, "
+    "SELECT i.number, l.code AS lease_code, i.period_start, "
+    "i.subtotal_cents + i.tax_cents AS billed_cents, "
     "COALESCE((SELECT sum(ia.amount_cents) FROM adjustments ia "
     "WHERE ia.invoice_id = i.id), 0) AS adjustments_cents "
     "FROM documents i JOIN leases l ON l.id = i.lease_id "
-    "WHERE i.status != 'void' AND i.period_end <= ? "
+    "WHERE i.status NOT IN ('draft', 'void') AND i.period_end <= ? "
     "AND EXISTS (SELECT 1 FROM adjustments ia WHERE ia.invoice_id = i.id) "
     "ORDER BY i.period_start DESC, i.number"
 )
@@ -34,15 +35,15 @@ class HeavyAdjustRow:
     number: str
     lease_code: str
     period_start: date
-    subtotal_cents: Cents
+    billed_cents: Cents
     adjustments_cents: Cents
 
     @property
     def share_bp(self) -> int:
-        """The corrections as a share of the bill, in basis points."""
-        if self.subtotal_cents <= 0:
+        """The corrections as a share of the bill in basis points, both with their tax."""
+        if self.billed_cents <= 0:
             return 0
-        return int(abs(self.adjustments_cents) * 10_000 / self.subtotal_cents)
+        return apply_ratio(abs(self.adjustments_cents), 10_000, self.billed_cents)
 
     @property
     def is_heavy(self) -> bool:
@@ -67,7 +68,7 @@ class AdjustHeavyService(AuditedComponent):
                 number=str(row["number"]),
                 lease_code=str(row["lease_code"]),
                 period_start=date.fromisoformat(str(row["period_start"])),
-                subtotal_cents=int(row["subtotal_cents"]),
+                billed_cents=int(row["billed_cents"]),
                 adjustments_cents=int(row["adjustments_cents"]),
             )
             for row in found

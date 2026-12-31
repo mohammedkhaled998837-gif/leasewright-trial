@@ -4,7 +4,8 @@
 and then stops. The manager still has to bill the difference or credit it, and doing
 that by hand is how a tenant gets the same true-up twice or misses it entirely. This
 takes the reconciliation and applies each difference to the lease's last CAM invoice for
-the pool's fiscal year, or raises a separate bill if there was no estimate.
+the pool's fiscal year, or raises a separate bill if there was no estimate. A credit larger
+than the charge on that invoice goes on to the one before it.
 """
 
 from __future__ import annotations
@@ -14,14 +15,18 @@ from datetime import date
 
 from leasewright.calendar_math import Period
 from leasewright.domain.billing import (
+    RATE_NEEDED,
     BillingLine,
     assemble_invoice,
     separate_bill_rate,
-    untaxed_note,
 )
 from leasewright.errors import RuleViolation, UnusableInput
 from leasewright.metrics import CAM_TRUE_UPS, Counters
 from leasewright.models.enums import CamPoolStatus, ChargeKind
+from leasewright.models.lease import Lease
+from leasewright.models.money_docs import Invoice
+from leasewright.models.portfolio import ChargeCode
+from leasewright.service.bill_correction import BillCorrectionService
 from leasewright.service.cam_reconciliation import CamReconciliationService, ReconciliationRow
 from leasewright.store.billing import InvoiceStore
 from leasewright.store.cam import CamPoolStore
@@ -30,12 +35,18 @@ from leasewright.store.leases import LeaseStore
 from leasewright.wiring import AuditedComponent
 
 TARGET_SQL = (
-    "SELECT i.id AS invoice_id, i.number AS number, il.taxable "
+    "SELECT i.id AS invoice_id, i.number AS number, il.taxable, "
+    "(SELECT coalesce(sum(CASE WHEN l.taxable = il.taxable THEN l.amount_cents END), 0) "
+    " FROM invoice_lines l WHERE l.invoice_id = i.id) "
+    "+ (SELECT coalesce(sum(CASE WHEN il.taxable THEN a.taxable_cents "
+    "   ELSE a.amount_cents - a.tax_cents - a.taxable_cents END), 0) "
+    " FROM invoice_adjustments a WHERE a.invoice_id = i.id) AS room "
     "FROM invoices i JOIN invoice_lines il ON il.invoice_id = i.id "
-    "JOIN charge_codes c ON c.id = il.charge_code_id "
-    "WHERE i.lease_id = ? AND c.kind = ? AND i.status != 'void' "
+    "AND il.id = (SELECT max(l.id) FROM invoice_lines l JOIN charge_codes c "
+    "ON c.id = l.charge_code_id WHERE l.invoice_id = i.id AND c.kind = ?) "
+    "WHERE i.lease_id = ? AND i.status NOT IN ('draft', 'void') "
     "AND i.cam_pool_id IS NULL AND i.period_start >= ? AND i.period_end <= ? "
-    "ORDER BY i.period_end DESC, i.id DESC, il.id DESC LIMIT 1"
+    "ORDER BY i.period_end DESC, i.id DESC"
 )
 
 
@@ -71,6 +82,26 @@ class TrueUpRow:
     invoice_number: str | None
     applied: bool
     note: str
+
+
+@dataclass(frozen=True)
+class _Part:
+    """The part of a difference that one standing bill takes."""
+
+    invoice_id: int
+    number: str
+    taxable: bool
+    amount_cents: int
+
+
+@dataclass(frozen=True)
+class _Plan:
+    """One lease's difference: the bills it corrects, or a bill of its own when there are none."""
+
+    row: ReconciliationRow
+    parts: tuple[_Part, ...]
+    lease: Lease
+    tax_rate_bp: int | None
 
 
 class CamTrueUpService(AuditedComponent):
@@ -118,98 +149,170 @@ class CamTrueUpService(AuditedComponent):
                 )
             result = CamReconciliationService(self._database, self._audit).reconcile(pool_id)
             period = store.fiscal_period(pool)
+            code = self._cam_code()
+            leases = LeaseStore(self._database, self._audit)
+            plans = []
+            for row in result.rows:
+                lease = leases.get(row.lease_id)
+                rate = separate_bill_rate(lease, typed=tax_rate_bp, default=default_tax_rate_bp)
+                plans.append(_Plan(row, self._parts(row, period), lease, rate))
+            unknown = [plan.row.lease_code for plan in plans if self._needs_rate(plan, code)]
+            if apply and unknown:
+                raise RuleViolation(f"{', '.join(unknown)}: {RATE_NEEDED}", pool_id=pool.id)
+            if apply and result.drafts:
+                raise RuleViolation(
+                    f"still a draft, so not counted in the year: {', '.join(result.drafts)}; "
+                    "issue or void it first",
+                    pool_id=pool.id,
+                )
+            if not apply:
+                return [self._preview(plan, pool_id, code, occurred_at) for plan in plans]
             return [
-                self._one_lease(
-                    row,
+                self._apply(
+                    plan,
                     pool_id=pool_id,
-                    fiscal_period=period,
-                    apply=apply,
+                    year=period.start.year,
+                    code=code,
                     actor=actor,
                     occurred_at=occurred_at,
-                    tax_rate_bp=tax_rate_bp,
-                    default_tax_rate_bp=default_tax_rate_bp,
                 )
-                for row in result.rows
+                for plan in plans
             ]
 
-    def _one_lease(
+    def _cam_code(self) -> ChargeCode | None:
+        """The code a separate bill uses, when there is exactly one to choose from."""
+        codes = ChargeCodeStore(self._database, self._audit).all()
+        matches = [code for code in codes if code.kind is ChargeKind.CAM]
+        return matches[0] if len(matches) == 1 else None
+
+    def _needs_rate(self, plan: _Plan, code: ChargeCode | None) -> bool:
+        separate = bool(plan.row.difference_cents) and not plan.parts
+        return separate and plan.tax_rate_bp is None and code is not None and code.taxable
+
+    def _parts(self, row: ReconciliationRow, year: Period) -> tuple[_Part, ...]:
+        """The bills a difference goes on: the last one, and earlier ones for a large credit."""
+        left = row.difference_cents
+        bills = self._database.query(
+            TARGET_SQL,
+            (ChargeKind.CAM.value, row.lease_id, year.start.isoformat(), year.end.isoformat()),
+        )
+        parts: list[_Part] = []
+        for bill in bills:
+            amount = left if left > 0 else max(left, -max(int(bill["room"]), 0))
+            if amount:
+                parts.append(
+                    _Part(
+                        int(bill["invoice_id"]), str(bill["number"]), bool(bill["taxable"]), amount
+                    )
+                )
+                left -= amount
+            if not left:
+                break
+        if parts and left:
+            raise RuleViolation(
+                f"{row.lease_code} is owed {-left} cents more than its CAM bills of the year still "
+                "carry, because they were already credited",
+                lease_code=row.lease_code,
+            )
+        return tuple(parts)
+
+    def _separate_number(self, plan: _Plan, pool_id: int, occurred_at: str) -> str:
+        return f"{plan.row.lease_code}/CAM-{pool_id}-{occurred_at[:10]}"
+
+    def _preview(
+        self, plan: _Plan, pool_id: int, code: ChargeCode | None, occurred_at: str
+    ) -> TrueUpRow:
+        row = plan.row
+        if not row.difference_cents:
+            return TrueUpRow(row.lease_code, 0, None, False, "nothing to true up")
+        if plan.parts:
+            numbers = ", ".join(part.number for part in plan.parts)
+            return TrueUpRow(row.lease_code, row.difference_cents, numbers, False, "not applied")
+        note = "would raise a CAM invoice"
+        if self._needs_rate(plan, code):
+            note += f"; {RATE_NEEDED}"
+        number = self._separate_number(plan, pool_id, occurred_at)
+        return TrueUpRow(row.lease_code, row.difference_cents, number, False, note)
+
+    def _apply(
         self,
-        row: ReconciliationRow,
+        plan: _Plan,
         *,
         pool_id: int,
-        fiscal_period: Period,
-        apply: bool,
+        year: int,
+        code: ChargeCode | None,
         actor: str,
         occurred_at: str,
-        tax_rate_bp: int | None,
-        default_tax_rate_bp: int,
     ) -> TrueUpRow:
-        if row.difference_cents == 0:
+        row = plan.row
+        if not row.difference_cents:
             return TrueUpRow(row.lease_code, 0, None, False, "nothing to true up")
-        target = self._database.query_one(
-            TARGET_SQL,
-            (row.lease_id, "cam", fiscal_period.start.isoformat(), fiscal_period.end.isoformat()),
-        )
-        today = date.fromisoformat(occurred_at[:10])
-        number = str(target["number"]) if target else f"{row.lease_code}/CAM-{pool_id}-{today}"
-        if not apply:
-            note = "not applied" if target else "would raise a CAM invoice"
-            return TrueUpRow(row.lease_code, row.difference_cents, number, False, note)
-
-        reason = f"CAM true-up for pool {pool_id} fiscal year {fiscal_period.start.year}"
-        invoices = InvoiceStore(self._database, self._audit)
-        applied = "applied"
-        if target:
-            invoice = invoices.adjust_supply(
-                int(target["invoice_id"]),
-                amount_cents=row.difference_cents,
-                taxable=bool(target["taxable"]),
+        reason = f"CAM true-up for pool {pool_id} fiscal year {year}"
+        numbers: list[str] = []
+        for part in plan.parts:
+            invoice = BillCorrectionService(self._database, self._audit).correct(
+                part.invoice_id,
+                amount_cents=part.amount_cents,
+                taxable=part.taxable,
                 reason=reason,
                 source="cam_true_up",
                 actor=actor,
                 occurred_at=occurred_at,
             )
-        else:
-            lease = LeaseStore(self._database, self._audit).get(row.lease_id)
-            codes = ChargeCodeStore(self._database, self._audit).all()
-            matches = [code for code in codes if code.kind is ChargeKind.CAM]
-            if len(matches) != 1:
-                raise RuleViolation("a separate true-up bill requires one CAM charge code")
-            code = matches[0]
-            period = Period(today, today)
-            line = BillingLine(
-                code.id, reason, period, row.difference_cents, code.taxable, "cam_true_up"
-            )
-            draft = assemble_invoice(
-                lease=lease,
-                period=period,
-                issue_date=today,
-                due_date=today,
-                rent=[],
-                recurring=[line],
-                tax_rate_bp=separate_bill_rate(
-                    lease, typed=tax_rate_bp, default=default_tax_rate_bp
-                ),
-            )
-            applied += untaxed_note(draft)
-            raised = invoices.create_from_draft(
-                replace(draft, number=number, cam_pool_id=pool_id),
-                actor=actor,
-                occurred_at=occurred_at,
-            )
-            invoice = invoices.issue(raised.id, actor=actor, occurred_at=occurred_at)
+            numbers.append(invoice.number)
+            self._record(row, pool_id, invoice, part.amount_cents, actor, occurred_at)
+        if not plan.parts:
+            invoice = self._separate_bill(plan, pool_id, code, reason, actor, occurred_at)
+            numbers.append(invoice.number)
+            self._record(row, pool_id, invoice, row.difference_cents, actor, occurred_at)
         Counters(self._database, self._audit).bump(CAM_TRUE_UPS, occurred_at=occurred_at)
+        return TrueUpRow(row.lease_code, row.difference_cents, ", ".join(numbers), True, "applied")
+
+    def _separate_bill(
+        self,
+        plan: _Plan,
+        pool_id: int,
+        code: ChargeCode | None,
+        reason: str,
+        actor: str,
+        occurred_at: str,
+    ) -> Invoice:
+        if code is None:
+            raise RuleViolation("a separate true-up bill requires one CAM charge code")
+        today = date.fromisoformat(occurred_at[:10])
+        period = Period(today, today)
+        line = BillingLine(
+            code.id, reason, period, plan.row.difference_cents, code.taxable, "cam_true_up"
+        )
+        draft = assemble_invoice(
+            lease=plan.lease,
+            period=period,
+            issue_date=today,
+            due_date=today,
+            rent=[],
+            recurring=[line],
+            tax_rate_bp=plan.tax_rate_bp or 0,
+        )
+        invoices = InvoiceStore(self._database, self._audit)
+        number = self._separate_number(plan, pool_id, occurred_at)
+        raised = invoices.create_from_draft(
+            replace(draft, number=number, cam_pool_id=pool_id), actor=actor, occurred_at=occurred_at
+        )
+        return invoices.issue(raised.id, actor=actor, occurred_at=occurred_at)
+
+    def _record(
+        self,
+        row: ReconciliationRow,
+        pool_id: int,
+        invoice: Invoice,
+        amount_cents: int,
+        actor: str,
+        occurred_at: str,
+    ) -> None:
         self._database.insert(
             "INSERT INTO cam_true_ups (pool_id,lease_id,invoice_id,amount_cents,applied_on,"
             "created_at) VALUES (?,?,?,?,?,?)",
-            (
-                pool_id,
-                row.lease_id,
-                invoice.id,
-                row.difference_cents,
-                today.isoformat(),
-                occurred_at,
-            ),
+            (pool_id, row.lease_id, invoice.id, amount_cents, occurred_at[:10], occurred_at),
         )
         self._audit.record(
             actor=actor,
@@ -217,10 +320,5 @@ class CamTrueUpService(AuditedComponent):
             entity="lease",
             entity_id=row.lease_id,
             occurred_at=occurred_at,
-            details={
-                "pool_id": pool_id,
-                "invoice": invoice.number,
-                "amount_cents": row.difference_cents,
-            },
+            details={"pool_id": pool_id, "invoice": invoice.number, "amount_cents": amount_cents},
         )
-        return TrueUpRow(row.lease_code, row.difference_cents, invoice.number, True, applied)

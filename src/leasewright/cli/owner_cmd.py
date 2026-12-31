@@ -21,6 +21,7 @@ from leasewright.cli.render import choose, key_values, money_column, section, ta
 from leasewright.cli.report_cmd import write_sheet_answer
 from leasewright.io.exports import distribution_preview_csv, distributions_csv
 from leasewright.service.owner_distribution import OwnerDistributionService
+from leasewright.store.portfolio import PropertyStore
 
 
 @click.group()
@@ -135,7 +136,9 @@ GROUPS = (owner_group,)
 def owner_export(app: AppContext, csv_path: str, property_code: str | None) -> tuple[int, str]:
     """Write the distributions as a spreadsheet for the accountant."""
     service = OwnerDistributionService(app.database, app.audit)
-    text = distributions_csv(service)
+    if property_code is not None:
+        property_code = PropertyStore(app.database, app.audit).by_code(property_code).code
+    text = distributions_csv(service, property_code)
     Path(csv_path).write_text(text, encoding="utf-8")
     rows_written = max(text.count("\n") - 1, 0)
     body = key_values([("file", csv_path), ("distributions", str(rows_written))])
