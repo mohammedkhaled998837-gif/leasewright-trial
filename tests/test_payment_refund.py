@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 from click.testing import CliRunner
 
+from leasewright.cli.context import AppContext
 from test_cli import run_cli, seed
 
 STAMP_DAY = "2026-02-01"
@@ -45,22 +47,27 @@ def test_a_refund_leaves_the_unapplied_cash(tmp_path: Path) -> None:
     db_path = str(tmp_path / "roll.db")
     payment_id = _paid_in(runner, db_path)
 
-    refunded = run_cli(
-        runner,
-        db_path,
-        "payment",
-        "refund",
-        payment_id,
-        "--amount-cents",
-        "40000",
-        "--reason",
-        "tenant overpaid",
-    )
+    with patch.object(AppContext, "stamp", return_value="2026-03-01T10:00:00+02:00"):
+        refunded = run_cli(
+            runner,
+            db_path,
+            "payment",
+            "refund",
+            payment_id,
+            "--amount-cents",
+            "40000",
+            "--reason",
+            "tenant overpaid",
+        )
     assert refunded.exit_code == 0, refunded.output
 
     report = run_cli(runner, db_path, "--json", "report", "unapplied-cash", "--as-of", STAMP_DAY)
     assert report.exit_code == 0, report.output
-    rows = json.loads(report.output)["rows"]
+    assert [r["unapplied_cents"] for r in json.loads(report.output)["rows"]] == [100_000]
+    current = run_cli(
+        runner, db_path, "--json", "report", "unapplied-cash", "--as-of", "2026-03-01"
+    )
+    rows = json.loads(current.output)["rows"]
     assert [(row["payment_id"], row["unapplied_cents"]) for row in rows] == [
         (int(payment_id), 60000)
     ]
@@ -162,17 +169,18 @@ def test_a_refund_of_unapplied_cash_leaves_what_was_collected_alone(tmp_path: Pa
     payment_id = str(json.loads(recorded.output)["payment"]["id"])
     assert json.loads(recorded.output)["payment"]["unapplied_cents"] == 100_000
 
-    refunded = run_cli(
-        runner,
-        db_path,
-        "payment",
-        "refund",
-        payment_id,
-        "--amount-cents",
-        "100000",
-        "--reason",
-        "tenant overpaid the quarter",
-    )
+    with patch.object(AppContext, "stamp", return_value="2026-03-01T10:00:00+02:00"):
+        refunded = run_cli(
+            runner,
+            db_path,
+            "payment",
+            "refund",
+            payment_id,
+            "--amount-cents",
+            "100000",
+            "--reason",
+            "tenant overpaid the quarter",
+        )
     assert refunded.exit_code == 0, refunded.output
 
     statement = run_cli(
@@ -194,7 +202,11 @@ def test_a_refund_of_unapplied_cash_leaves_what_was_collected_alone(tmp_path: Pa
     unapplied = run_cli(
         runner, db_path, "--json", "report", "unapplied-cash", "--as-of", "2026-02-28"
     )
-    assert json.loads(unapplied.output)["rows"] == []
+    assert [r["unapplied_cents"] for r in json.loads(unapplied.output)["rows"]] == [100_000]
+    current = run_cli(
+        runner, db_path, "--json", "report", "unapplied-cash", "--as-of", "2026-03-01"
+    )
+    assert json.loads(current.output)["rows"] == []
 
 
 def test_the_cash_report_says_what_went_back(tmp_path: Path) -> None:

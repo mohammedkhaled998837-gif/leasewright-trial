@@ -84,19 +84,19 @@ def test_crediting_the_whole_invoice_leaves_no_tax_and_no_net(
     assert row.total_cents == 0
 
 
-def test_a_thirty_percent_credit_leaves_seventy_percent_of_the_tax(
+def test_a_gross_credit_reduces_the_base_and_tax(
     taxable_invoice: Any, database: Database, audit: AuditTrail
 ) -> None:
     InvoiceStore(database, audit).adjust(
         taxable_invoice.id,
         amount_cents=-15_000,
-        reason="30% of the CAM was overbilled",
+        reason="150.00 including tax was overbilled",
         actor="trial",
         occurred_at=STAMP,
     )
     row = summary_row(database, audit, "2026-01")
-    assert row.tax_cents == 3_500
-    assert row.taxable_cents == 35_000
+    assert row.tax_cents == 3_636
+    assert row.taxable_cents == 36_364
     assert row.total_cents == 40_000
 
 
@@ -119,12 +119,12 @@ def test_a_credit_keeps_the_rate_the_invoice_charged_not_todays(
     InvoiceStore(database, audit).adjust(
         taxable_invoice.id,
         amount_cents=-15_000,
-        reason="30% of the CAM was overbilled",
+        reason="150.00 including tax was overbilled",
         actor="trial",
         occurred_at=STAMP,
     )
     january = summary_row(database, audit, "2026-01")
-    assert january.tax_cents == 3_500
+    assert january.tax_cents == 3_636
     assert summary_row(database, audit, "2026-02").tax_cents == 10_000
 
 

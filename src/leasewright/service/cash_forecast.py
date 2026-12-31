@@ -13,11 +13,12 @@ from datetime import date, timedelta
 
 from leasewright.errors import UnusableInput
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 OPEN_SQL = (
     "SELECT b.due_date, b.outstanding_cents "
-    "FROM invoice_balances b "
+    "FROM aged b "
     "JOIN leases l ON l.id = b.lease_id "
     "JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
@@ -69,7 +70,9 @@ class CashForecastService(AuditedComponent):
             raise UnusableInput("a forecast needs at least one week", field="weeks")
         buckets = [{"invoices": 0, "due": 0, "overdue": 0} for _ in range(weeks)]
         beyond = 0
-        for row in self._database.query(OPEN_SQL, (property_code, property_code)):
+        for row in movements(
+            self._database, OPEN_SQL, (property_code, property_code), through=as_of
+        ):
             due_on = date.fromisoformat(row["due_date"])
             amount = int(row["outstanding_cents"])
             if due_on < as_of:

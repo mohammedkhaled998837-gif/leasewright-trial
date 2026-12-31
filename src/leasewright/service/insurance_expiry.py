@@ -14,6 +14,7 @@ from datetime import date
 from leasewright.errors import UnusableInput
 from leasewright.models.enums import ChargeKind
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 EXPIRING_SQL = (
@@ -30,7 +31,7 @@ EXPIRING_SQL = (
 )
 
 OUTSTANDING_SQL = (
-    "SELECT COALESCE(sum(outstanding_cents), 0) AS owed FROM invoice_balances "
+    "SELECT COALESCE(sum(outstanding_cents), 0) AS owed FROM balances "
     "WHERE lease_id = ? AND status IN ('issued', 'part_paid')"
 )
 
@@ -91,7 +92,9 @@ class InsuranceExpiryService(AuditedComponent):
             ),
         ):
             ends_on = date.fromisoformat(row["end_date"])
-            owed = self._database.query_one(OUTSTANDING_SQL, (int(row["lease_id"]),))
+            owed = movements(
+                self._database, OUTSTANDING_SQL, (int(row["lease_id"]),), through=as_of
+            )[0]
             found.append(
                 InsuranceExpiryRow(
                     ends_on=ends_on,

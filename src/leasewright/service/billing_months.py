@@ -9,13 +9,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 MONTHS_IN_YEAR = 12
 
 MONTHS_SQL = (
     "SELECT l.code AS lease_code, p.code AS property_code, l.start_date, l.end_date, "
-    "l.status, (SELECT group_concat(substr(i.period_start, 1, 7), ',') FROM invoices i "
+    "l.status, (SELECT group_concat(substr(i.period_start, 1, 7), ',') FROM documents i "
     "WHERE i.lease_id = l.id AND i.status != 'void') AS billed_months "
     "FROM leases l JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
@@ -65,7 +66,7 @@ class BillingMonthService(AuditedComponent):
     """One query over the terms and the months the invoices carry."""
 
     def rows(self, *, as_of: date) -> tuple[list[BillingMonthRow], BillingMonthTotal]:
-        found = self._database.query(MONTHS_SQL, (as_of.isoformat(),))
+        found = movements(self._database, MONTHS_SQL, (as_of.isoformat(),), through=as_of)
         rows: list[BillingMonthRow] = []
         for row in found:
             start = date.fromisoformat(str(row["start_date"]))

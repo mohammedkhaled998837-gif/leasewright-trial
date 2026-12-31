@@ -1,10 +1,9 @@
 """Income by charge code for a period.
 
 A property manager reconciles the rent roll against the ledger by asking which
-charge codes produced the income and how much of it carried tax. The report is
-built from invoice lines, because a line knows the period it covers; it is not
-built from invoice totals, because an invoice can straddle two periods and
-because a void invoice never billed anything.
+charge codes produced the income and how much of it carried tax. The report
+follows the original service lines and the signed corrections posted later,
+including the reversal of a voided bill.
 """
 
 from __future__ import annotations
@@ -14,6 +13,7 @@ from datetime import date
 from typing import Any
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 
@@ -62,27 +62,25 @@ class IncomeService(AuditedComponent):
         period_end: date,
         property_code: str | None = None,
     ) -> list[IncomeRow]:
-        """Charge codes billed for periods starting inside the window.
-
-        Void invoices are excluded: they were reversed and never counted as
-        income. Adjustments are invoice-level credits, so they do not appear
-        here; the statement and aging reports carry them.
-        """
+        """Supply by charge code, with corrections on their own dated lines."""
         if period_end < period_start:
             raise ValueError("period_end must not fall before period_start")
-        rows = self._database.query(
+        rows = movements(
+            self._database,
             "SELECT c.code, c.name, c.kind, count(il.id) AS line_count, "
             "COALESCE(sum(CASE WHEN il.taxable = 1 THEN il.amount_cents END), 0) AS taxable, "
             "COALESCE(sum(CASE WHEN il.taxable = 0 THEN il.amount_cents END), 0) AS exempt "
-            "FROM invoice_lines il "
+            "FROM posting_lines il "
             "JOIN invoices i ON i.id = il.invoice_id "
-            "JOIN charge_codes c ON c.id = il.charge_code_id "
+            "JOIN codes c ON c.id IS il.charge_code_id "
             "JOIN leases l ON l.id = i.lease_id "
             "JOIN units u ON u.id = l.unit_id "
             "JOIN properties p ON p.id = u.property_id "
-            "WHERE i.status != 'void' AND il.period_start >= ? AND il.period_start <= ? "
+            "WHERE il.line_day BETWEEN ? AND ? "
             "AND (? IS NULL OR p.code = ?) "
-            "GROUP BY c.id, c.code, c.name, c.kind ORDER BY c.code",
+            "GROUP BY c.id, c.code, c.name, c.kind "
+            "HAVING sum(il.amount_cents)!=0 OR sum(il.kind='void')=0 "
+            "OR min(substr(il.line_day,1,7)) != max(substr(il.line_day,1,7)) ORDER BY c.code",
             self._window(period_start, period_end, property_code),
         )
         return [
@@ -100,43 +98,15 @@ class IncomeService(AuditedComponent):
     def monthly(
         self, *, period_start: date, period_end: date, property_code: str | None = None
     ) -> list[tuple[str, Cents]]:
-        """The same income grouped by the month each line covers, credits included.
-
-        Grouping in SQL keeps this to one query, and the month label comes from
-        the line's own period start so a quarterly charge lands in the month it
-        was billed for rather than the month the invoice was raised. A credit note
-        is negative income for the period whose bill it corrects, so it is netted
-        here - the same rule the owner statement and the tax summary follow.
-        """
-        rows = self._database.query(
-            "WITH lines AS ("
-            "  SELECT substr(il.period_start, 1, 7) AS month, "
-            "  sum(il.amount_cents) AS amount_cents FROM invoice_lines il "
-            "  JOIN invoices i ON i.id = il.invoice_id "
-            "  JOIN leases l ON l.id = i.lease_id "
-            "  JOIN units u ON u.id = l.unit_id "
-            "  JOIN properties p ON p.id = u.property_id "
-            "  WHERE i.status != 'void' AND il.period_start >= ? AND il.period_start <= ? "
-            "  AND (? IS NULL OR p.code = ?) GROUP BY month"
-            "), credits AS ("
-            "  SELECT substr(i.period_start, 1, 7) AS month, "
-            "  sum(a.amount_cents) AS amount_cents FROM invoice_adjustments a "
-            "  JOIN invoices i ON i.id = a.invoice_id "
-            "  JOIN leases l ON l.id = i.lease_id "
-            "  JOIN units u ON u.id = l.unit_id "
-            "  JOIN properties p ON p.id = u.property_id "
-            "  WHERE i.status != 'void' AND a.amount_cents < 0 "
-            "  AND i.period_start >= ? AND i.period_start <= ? "
-            "  AND (? IS NULL OR p.code = ?) GROUP BY month"
-            ") "
-            "SELECT month, sum(amount_cents) AS billed FROM ("
-            "  SELECT month, amount_cents FROM lines UNION ALL "
-            "  SELECT month, amount_cents FROM credits"
-            ") GROUP BY month ORDER BY month",
-            (
-                *self._window(period_start, period_end, property_code),
-                *self._window(period_start, period_end, property_code),
-            ),
+        """Income by service month, with subsequent postings on their own days."""
+        rows = movements(
+            self._database,
+            "SELECT substr(il.line_day,1,7) AS month,sum(il.amount_cents) AS billed "
+            "FROM posting_lines il JOIN invoices i ON i.id=il.invoice_id "
+            "JOIN leases l ON l.id=i.lease_id JOIN units u ON u.id=l.unit_id "
+            "JOIN properties p ON p.id=u.property_id WHERE il.line_day BETWEEN ? AND ? "
+            "AND (? IS NULL OR p.code=?) GROUP BY month ORDER BY month",
+            self._window(period_start, period_end, property_code),
         )
         return [(row["month"], int(row["billed"])) for row in rows]
 

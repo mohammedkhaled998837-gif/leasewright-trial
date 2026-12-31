@@ -10,6 +10,7 @@ from leasewright.db.connection import Database
 from leasewright.domain.dunning import DEFAULT_LADDER, Ladder, assess
 from leasewright.errors import Conflict, RuleViolation, UnusableInput
 from leasewright.models.enums import InvoiceStatus
+from leasewright.service.movements import movements
 from leasewright.store.base import require_row
 from leasewright.store.billing import InvoiceStore
 from leasewright.wiring import AuditedComponent
@@ -127,13 +128,15 @@ class DunningStore(AuditedComponent):
         One query returns the open invoices with their last recorded level; the
         lateness and the earned step are derived per row.
         """
-        rows = self._database.query(
-            "SELECT b.invoice_id AS id, b.number, b.lease_id, b.due_date, "
+        rows = movements(
+            self._database,
+            "SELECT b.invoice_id AS id,b.number,b.lease_id,min(b.due_date) AS due_date, "
             "COALESCE((SELECT max(d.level) FROM dunning_events d "
-            "WHERE d.invoice_id = b.invoice_id), 0) AS recorded_level FROM invoice_balances b "
-            "WHERE b.status IN (?, ?) AND b.outstanding_cents > 0 "
-            "ORDER BY b.due_date, b.number",
+            "WHERE d.invoice_id=b.invoice_id AND d.sent_on<=(SELECT day FROM cutoff)),0) "
+            "AS recorded_level FROM aged b WHERE b.status IN (?,?) "
+            "GROUP BY b.invoice_id ORDER BY min(b.due_date),b.number",
             (InvoiceStatus.ISSUED.value, InvoiceStatus.PART_PAID.value),
+            through=today,
         )
         result: list[InvoiceDunning] = []
         for row in rows:

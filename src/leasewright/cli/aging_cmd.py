@@ -57,7 +57,9 @@ def report_aging(
     target = app.day_of(as_of)
     if by_tenant_flag:
         tenants = aging_by_tenant_rows(
-            ReportService(app.database, app.audit).aging(as_of=target, bucket=bucket)
+            ReportService(app.database, app.audit).aging(
+                as_of=target, lease_code=lease_code, bucket=bucket
+            )
         )
         body = table(
             ["tenant", "invoices", "oldest days", "outstanding"],
@@ -86,7 +88,9 @@ def report_aging(
         )
     if by_bucket_flag:
         rungs = aging_by_bucket(
-            ReportService(app.database, app.audit).aging(as_of=target, bucket=bucket)
+            ReportService(app.database, app.audit).aging(
+                as_of=target, lease_code=lease_code, bucket=bucket
+            )
         )
         body = table(
             ["bucket", "invoices", "leases", "outstanding"],
@@ -115,7 +119,7 @@ def report_aging(
         )
     if by_property_flag:
         properties = ReportService(app.database, app.audit).aging_by_property(
-            as_of=target, bucket=bucket
+            as_of=target, lease_code=lease_code, bucket=bucket
         )
         body = table(
             ["property", "invoices", "leases", "outstanding", "oldest", "over 90"],

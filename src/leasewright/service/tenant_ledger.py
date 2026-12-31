@@ -11,19 +11,25 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.service.reports import bucket_for
 from leasewright.wiring import AuditedComponent
 
-LEDGER_SQL = (
-    "SELECT b.number, b.period_start, b.period_end, b.due_date, b.status, b.total_cents, "
-    "b.applied_cents AS applied, b.outstanding_cents AS outstanding, "
-    "(SELECT max(e.sent_on) FROM dunning_events e WHERE e.invoice_id = b.invoice_id) "
-    "AS last_reminder, "
-    "(SELECT max(e.level) FROM dunning_events e WHERE e.invoice_id = b.invoice_id) AS last_level "
-    "FROM invoice_balances b "
-    "WHERE b.lease_id = ? AND b.status IN ('issued', 'part_paid') "
-    "ORDER BY b.due_date, b.number"
-)
+LEDGER_SQL = """
+SELECT a.number,a.period_start,a.period_end,a.due_date,a.status,
+       a.outstanding_cents + CASE WHEN a.due_date=first_due
+           THEN b.total_cents-b.outstanding_cents ELSE 0 END AS total_cents,
+       CASE WHEN a.due_date=first_due THEN b.applied_cents ELSE 0 END AS applied,
+       a.outstanding_cents AS outstanding,
+       (SELECT max(e.sent_on) FROM dunning_events e WHERE e.invoice_id=a.invoice_id
+          AND e.sent_on<=(SELECT day FROM cutoff)) AS last_reminder,
+       (SELECT max(e.level) FROM dunning_events e WHERE e.invoice_id=a.invoice_id
+          AND e.sent_on<=(SELECT day FROM cutoff)) AS last_level
+FROM (SELECT *,min(due_date) OVER (PARTITION BY invoice_id) AS first_due FROM aged) a
+JOIN balances b USING(invoice_id)
+WHERE a.lease_id=? AND a.status IN ('issued','part_paid')
+ORDER BY a.due_date,a.number
+"""
 
 
 @dataclass(frozen=True)
@@ -56,12 +62,12 @@ class TenantLedgerService(AuditedComponent):
     """One query for the lease's open invoices; the bucket comes from the lateness."""
 
     def ledger(self, *, lease_id: int, as_of: date, min_days_late: int = 0) -> list[LedgerRow]:
-        rows = self._database.query(LEDGER_SQL, (lease_id,))
+        rows = movements(self._database, LEDGER_SQL, (lease_id,), through=as_of)
         result: list[LedgerRow] = []
         for row in rows:
             total = int(row["total_cents"])
             paid = int(row["applied"])
-            outstanding = total - paid
+            outstanding = int(row["outstanding"])
             if outstanding <= 0:
                 continue
             days_late = max((as_of - date.fromisoformat(row["due_date"])).days, 0)

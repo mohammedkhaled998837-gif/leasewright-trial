@@ -12,6 +12,7 @@ from datetime import date
 
 from leasewright.errors import UnusableInput
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 COST_SQL = (
@@ -20,14 +21,14 @@ COST_SQL = (
     "COALESCE(sum(CASE WHEN cc.kind = 'rent' THEN il.amount_cents ELSE 0 END), 0) AS rent_cents, "
     "COALESCE(sum(CASE WHEN cc.kind = 'tax' THEN il.amount_cents ELSE 0 END), 0) AS tax_cents, "
     "count(il.id) AS lines "
-    "FROM invoice_lines il "
+    "FROM posting_lines il "
     "JOIN invoices i ON i.id = il.invoice_id "
-    "JOIN charge_codes cc ON cc.id = il.charge_code_id "
+    "JOIN codes cc ON cc.id IS il.charge_code_id "
     "JOIN leases l ON l.id = i.lease_id "
     "JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE i.status != 'void' AND i.period_start >= ? AND i.period_start <= ? "
+    "WHERE il.posting_day BETWEEN ? AND ? "
     "AND (? IS NULL OR p.code = ?) "
     "GROUP BY l.code, pt.legal_name, p.code ORDER BY billed_cents DESC, l.code"
 )
@@ -36,17 +37,17 @@ COST_SQL = (
 MONTHS_IN_YEAR = 12
 
 PERIOD_SQL = (
-    "SELECT substr(i.period_start, 1, 7) AS month, count(il.id) AS lines, "
+    "SELECT substr(il.posting_day, 1, 7) AS month, count(il.id) AS lines, "
     "COALESCE(sum(il.amount_cents), 0) AS billed_cents, "
     "COALESCE(sum(CASE WHEN cc.kind = 'rent' THEN il.amount_cents ELSE 0 END), 0) AS rent_cents, "
     "COALESCE(sum(CASE WHEN cc.kind = 'tax' THEN il.amount_cents ELSE 0 END), 0) AS tax_cents "
-    "FROM invoice_lines il "
+    "FROM posting_lines il "
     "JOIN invoices i ON i.id = il.invoice_id "
-    "JOIN charge_codes cc ON cc.id = il.charge_code_id "
+    "JOIN codes cc ON cc.id IS il.charge_code_id "
     "JOIN leases l ON l.id = i.lease_id "
     "JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "WHERE i.status != 'void' AND i.period_start >= ? AND i.period_start <= ? "
+    "WHERE il.posting_day BETWEEN ? AND ? "
     "AND (? IS NULL OR p.code = ?) "
     "GROUP BY month ORDER BY month"
 )
@@ -133,12 +134,15 @@ class LeaseCostService(AuditedComponent):
                 rent_cents=int(row["rent_cents"]),
                 tax_cents=int(row["tax_cents"]),
             )
-            for row in self._database.query(
+            for row in movements(
+                self._database,
                 COST_SQL,
                 (from_date.isoformat(), to_date.isoformat(), property_code, property_code),
             )
         ]
-        return [row for row in found if row.billed_cents >= min_billed_cents]
+        return [
+            row for row in found if not min_billed_cents or row.billed_cents >= min_billed_cents
+        ]
 
     def by_period(
         self,
@@ -151,7 +155,8 @@ class LeaseCostService(AuditedComponent):
         """The window per quarter or year, earliest first, so the split is read period by period."""
         if to_date < from_date:
             raise UnusableInput("the window ends before it starts", field="to_date")
-        months = self._database.query(
+        months = movements(
+            self._database,
             PERIOD_SQL,
             (from_date.isoformat(), to_date.isoformat(), property_code, property_code),
         )

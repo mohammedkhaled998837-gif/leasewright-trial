@@ -17,6 +17,7 @@ from leasewright.config import system_today
 from leasewright.db.migrations import MIGRATIONS, current_version
 from leasewright.error_journal import ErrorJournal
 from leasewright.errors import LeasewrightError
+from leasewright.service.movements import movements
 from leasewright.service.renewal_pipeline import RenewalPipelineService
 from leasewright.store.periods import PeriodStore
 from leasewright.wiring import AuditedComponent
@@ -49,14 +50,15 @@ class HealthReport:
 # literal and a reader can see exactly what the check counts.
 LATE_POSTINGS: tuple[tuple[str, str], ...] = (
     (
-        "invoices",
-        "SELECT count(*) AS total FROM invoices WHERE substr(period_start, 1, 7) = ? "
-        "AND created_at > ?",
+        "deposit_movements",
+        "SELECT count(*) AS total FROM deposit_movements "
+        "WHERE substr(occurred_on,1,7)=? AND created_at>?",
     ),
     (
-        "payments",
-        "SELECT count(*) AS total FROM payments WHERE substr(received_on, 1, 7) = ? "
-        "AND created_at > ?",
+        "invoice issues",
+        "SELECT count(*) AS total FROM audit_log a JOIN dated_invoices i "
+        "ON a.entity_id=cast(i.id AS TEXT) WHERE entity='invoice' AND action='invoice.issued' "
+        "AND substr(i.issue_date,1,7)=? AND a.occurred_at>?",
     ),
     (
         "dunning_events",
@@ -123,11 +125,25 @@ class HealthService(AuditedComponent):
             # A database older than this build has no period table yet, which the
             # schema check already reports; this check must not be the crash.
             return Check("closed_periods", OK, "no period table in this database")
-        if not closed:
-            return Check("closed_periods", OK, "no months closed")
         slipped: list[str] = []
+        if current_version(self._database) < len(MIGRATIONS):
+            return Check("closed_periods", FAILED, "upgrade the database first")
+        unknown = self._database.query(
+            "SELECT number FROM dated_invoices WHERE (status='void' AND voided_on IS NULL) "
+            "OR (status NOT IN ('draft','void') AND issued_on IS NULL) "
+            "UNION SELECT i.number FROM invoice_adjustments a JOIN invoices i ON i.id=a.invoice_id "
+            "WHERE a.posted_on IS NULL"
+        )
+        slipped.extend(f"{row['number']}: day not recorded" for row in unknown)
         for month in closed:
             closed_at = self._closed_at(month)
+            late = movements(
+                self._database,
+                "SELECT kind,count(*) AS n FROM movements "
+                "WHERE substr(posting_day,1,7)=? AND recorded_at>? GROUP BY kind",
+                (month, closed_at),
+            )
+            slipped.extend(f"{r['n']} {r['kind']} for {month}" for r in late)
             for table, statement in LATE_POSTINGS:
                 row = self._database.query_one(statement, (month, closed_at))
                 total = int(row["total"]) if row is not None else 0

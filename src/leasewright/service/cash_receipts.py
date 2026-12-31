@@ -14,6 +14,7 @@ from typing import Any
 from leasewright.errors import UnusableInput
 from leasewright.models.enums import PaymentMethod
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 
@@ -47,16 +48,19 @@ class CashReceiptsService(AuditedComponent):
         if period_end < period_start:
             raise UnusableInput("the window ends before it starts", field="period_end")
         wanted = None if method is None else PaymentMethod.coerce(method, field="method").value
-        rows = self._database.query(
-            "SELECT pay.id, pay.received_on, pay.method, pay.reference, pay.amount_cents, "
-            "pay.unapplied_cents, l.code AS lease_code, pt.legal_name AS tenant "
-            "FROM payments pay "
+        rows = movements(
+            self._database,
+            "SELECT pay.id, m.day AS received_on, pay.method, pay.reference, m.amount_cents, "
+            "CASE WHEN m.kind='payment' THEN c.unapplied_cents ELSE 0 END AS unapplied_cents, "
+            "l.code AS lease_code, pt.legal_name AS tenant "
+            "FROM through_day m JOIN payments pay ON pay.id=m.payment_id "
+            "JOIN cash c ON c.payment_id=pay.id "
             "JOIN leases l ON l.id = pay.lease_id "
             "JOIN parties pt ON pt.id = l.party_id "
             "JOIN units u ON u.id = l.unit_id JOIN properties pr ON pr.id = u.property_id "
-            "WHERE pay.reversed_on IS NULL AND pay.received_on >= ? AND pay.received_on <= ? "
+            "WHERE m.kind IN ('payment','reversal') AND m.day BETWEEN ? AND ? "
             "AND (? IS NULL OR pay.method = ?) AND (? IS NULL OR pr.code = ?) "
-            "ORDER BY pay.received_on, pay.id",
+            "ORDER BY m.day, pay.id",
             (
                 period_start.isoformat(),
                 period_end.isoformat(),
@@ -65,6 +69,7 @@ class CashReceiptsService(AuditedComponent):
                 property_code,
                 property_code,
             ),
+            through=period_end,
         )
         return [
             CashReceiptRow(
@@ -89,29 +94,49 @@ class CashReceiptsService(AuditedComponent):
         property needs the second join the receipt list does not do.
         """
         wanted = None if method is None else PaymentMethod.coerce(method, field="method").value
-        rows = self._database.query(
+        rows = movements(
+            self._database,
             "SELECT pay.id, pr.code AS property_code "
-            "FROM payments pay "
+            "FROM through_day m JOIN payments pay ON pay.id=m.payment_id "
+            "JOIN cash c ON c.payment_id=pay.id "
             "JOIN leases l ON l.id = pay.lease_id "
             "JOIN units u ON u.id = l.unit_id JOIN properties pr ON pr.id = u.property_id "
-            "WHERE pay.reversed_on IS NULL AND pay.received_on >= ? AND pay.received_on <= ? "
+            "WHERE m.kind IN ('payment','reversal') AND m.day BETWEEN ? AND ? "
             "AND (? IS NULL OR pay.method = ?) ",
             (period_start.isoformat(), period_end.isoformat(), wanted, wanted),
         )
         return {int(row["id"]): row["property_code"] for row in rows}
 
-    def refunds(self, *, period_start: date, period_end: date) -> list[dict[str, Any]]:
+    def refunds(
+        self,
+        *,
+        period_start: date,
+        period_end: date,
+        method: str | None = None,
+        property_code: str | None = None,
+    ) -> list[dict[str, Any]]:
         """Money sent back to tenants in the window, which came in and did not stay."""
         if period_end < period_start:
             raise UnusableInput("the window ends before it starts", field="period_end")
-        rows = self._database.query(
+        rows = movements(
+            self._database,
             "SELECT r.id, r.payment_id, r.amount_cents, r.reason, r.occurred_at, "
             "l.code AS lease_code, pt.legal_name AS tenant "
-            "FROM payment_refunds r JOIN payments pay ON pay.id = r.payment_id "
-            "JOIN leases l ON l.id = pay.lease_id JOIN parties pt ON pt.id = l.party_id "
-            "WHERE substr(r.occurred_at, 1, 10) >= ? AND substr(r.occurred_at, 1, 10) <= ? "
-            "ORDER BY r.occurred_at, r.id",
-            (period_start.isoformat(), period_end.isoformat()),
+            "FROM through_day m JOIN payment_refunds r ON m.ref=r.id "
+            "JOIN payments pay ON pay.id=r.payment_id JOIN leases l ON l.id=pay.lease_id "
+            "JOIN parties pt ON pt.id=l.party_id JOIN units u ON u.id=l.unit_id "
+            "JOIN properties p ON p.id=u.property_id "
+            "WHERE m.kind='refund' AND m.day BETWEEN ? AND ? "
+            "AND (? IS NULL OR p.code=?) AND (? IS NULL OR pay.method=?) "
+            "ORDER BY r.occurred_at,r.id",
+            (
+                period_start.isoformat(),
+                period_end.isoformat(),
+                property_code,
+                property_code,
+                method,
+                method,
+            ),
         )
         return [
             {

@@ -12,17 +12,18 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import apply_ratio
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 APPLICATIONS_SQL = (
     "SELECT pt.legal_name AS tenant, p.code AS property_code, i.due_date, a.applied_on "
-    "FROM payment_applications a JOIN payments pay ON pay.id = a.payment_id "
+    "FROM matches a JOIN payments pay ON pay.id = a.payment_id "
     "JOIN invoices i ON i.id = a.invoice_id JOIN leases l ON l.id = i.lease_id "
     "JOIN parties pt ON pt.id = l.party_id "
     "JOIN units u ON u.id = l.unit_id JOIN properties pr ON pr.id = u.property_id "
     "JOIN properties p ON p.id = pr.id "
     "WHERE a.applied_on >= ? AND a.applied_on <= ? AND (? IS NULL OR p.code = ?) "
-    "ORDER BY a.applied_on, a.id"
+    "ORDER BY a.applied_on, a.payment_id"
 )
 
 
@@ -46,7 +47,8 @@ class PaymentBehaviourService(AuditedComponent):
         self, *, from_date: date, to_date: date, property_code: str | None = None
     ) -> list[PaymentBehaviourRow]:
         grouped: dict[tuple[str, str], list[int]] = {}
-        for row in self._database.query(
+        for row in movements(
+            self._database,
             APPLICATIONS_SQL,
             (from_date.isoformat(), to_date.isoformat(), property_code, property_code),
         ):

@@ -12,16 +12,17 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents, apply_ratio
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 SETTLEMENTS_SQL = (
     "SELECT substr(a.applied_on, 1, 7) AS month, i.issue_date, a.applied_on, a.amount_cents, "
     "p.code AS property_code "
-    "FROM payment_applications a JOIN invoices i ON i.id = a.invoice_id "
+    "FROM matches a JOIN invoices i ON i.id = a.invoice_id "
     "JOIN leases l ON l.id = i.lease_id JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
     "WHERE a.applied_on >= ? AND a.applied_on <= ? AND (? IS NULL OR p.code = ?) "
-    "ORDER BY a.applied_on, a.id"
+    "ORDER BY a.applied_on, a.payment_id"
 )
 
 
@@ -43,7 +44,8 @@ class CollectionDaysService(AuditedComponent):
         self, *, from_date: date, to_date: date, property_code: str | None = None
     ) -> list[CollectionDaysRow]:
         by_month: dict[str, list[tuple[int, Cents]]] = {}
-        for row in self._database.query(
+        for row in movements(
+            self._database,
             SETTLEMENTS_SQL,
             (from_date.isoformat(), to_date.isoformat(), property_code, property_code),
         ):

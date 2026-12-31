@@ -14,7 +14,7 @@ from datetime import date
 from typing import Any
 
 from leasewright.audit import AuditTrail
-from leasewright.calendar_math import Period
+from leasewright.calendar_math import Period, period_fraction
 from leasewright.constants import MAX_TAX_RATE_BP
 from leasewright.db.connection import Database
 from leasewright.domain.abatement import abatement_lines
@@ -37,7 +37,7 @@ from leasewright.errors import (
 )
 from leasewright.models.enums import InvoiceStatus, LeaseStatus
 from leasewright.models.lease import Lease
-from leasewright.models.money_docs import Invoice
+from leasewright.models.money_docs import Invoice, InvoiceLine
 from leasewright.money import Cents, apply_ratio
 from leasewright.store.billing import InvoiceStore
 from leasewright.store.charge_codes import ChargeCodeStore
@@ -130,9 +130,6 @@ class InvoiceService(AuditedComponent):
                     lease_code=lease.code,
                 )
             period = billing_period(lease, day)
-            PeriodStore(self._database, self._audit).assert_open(
-                period.start, what=f"billing lease {lease.code} for {period.start:%B %Y}"
-            )
             draft = self._build_draft(lease, period, tax_rate_bp, due_days)
             invoice = self._invoices.create_from_draft(draft, actor=actor, occurred_at=occurred_at)
             # A first explicit single-lease rate establishes the term on an unpriced
@@ -151,6 +148,8 @@ class InvoiceService(AuditedComponent):
     def _build_draft(
         self, lease: Lease, period: Period, tax_rate_bp: int | None, due_days: int
     ) -> InvoiceDraft:
+        if tax_rate_bp is None:
+            tax_rate_bp = self._original_rate(lease, period)
         if tax_rate_bp is None:
             tax_rate_bp = lease.tax_rate_bp
         if tax_rate_bp is None:
@@ -216,7 +215,20 @@ class InvoiceService(AuditedComponent):
         )
         return [*rent, *credits], recurring
 
-    def _issue_rate(self, invoice: Invoice, lease: Lease, taxable: int) -> int:
+    def _original_rate(self, lease: Lease, period: Period) -> int | None:
+        """An explicit new rate can correct a wrong bill. Otherwise keep the dated rate."""
+        row = self._database.query_one(
+            "SELECT id FROM invoices WHERE lease_id=? AND period_start=? AND period_end>=? "
+            "AND status='void' ORDER BY id DESC LIMIT 1",
+            (lease.id, period.start.isoformat(), period.end.isoformat()),
+        )
+        if row is None:
+            return None
+        invoice = self._invoices.get(int(row["id"]))
+        base = sum(line.amount_cents for line in self._invoices.lines(invoice.id) if line.taxable)
+        return self._issue_rate(invoice, base)
+
+    def _issue_rate(self, invoice: Invoice, taxable: int) -> int:
         """Use the issue-time override even when a batch used a different lease rate."""
         for entry in self._audit.history("invoice", invoice.id):
             if entry.action == "invoice.create" and entry.details.get("tax_rate_bp") is not None:
@@ -224,9 +236,6 @@ class InvoiceService(AuditedComponent):
         # Old bills stored only the taxable lines and the rounded tax.
         if taxable <= 0:
             return 0
-        rate = lease.tax_rate_bp
-        if rate is not None and apply_ratio(taxable, rate, 10_000) == invoice.tax_cents:
-            return rate
         return apply_ratio(invoice.tax_cents, 10_000, taxable)
 
     def correct_termination(
@@ -234,21 +243,24 @@ class InvoiceService(AuditedComponent):
     ) -> None:
         """Credit unused days on the original documents inside the termination transaction."""
         for invoice in self._invoices.billed_past_termination(lease.id, last):
-            taxable = sum(
-                line.amount_cents for line in self._invoices.lines(invoice.id) if line.taxable
-            )
+            issued = self._invoices.lines(invoice.id)
+            taxable = sum(line.amount_cents for line in issued if line.taxable)
             subtotal = base = tax = 0
             if invoice.period_start <= last:
-                rent, recurring = self._period_lines(lease, Period(invoice.period_start, last))
-                subtotal, base, tax = line_totals(
-                    (*rent, *recurring), self._issue_rate(invoice, lease, taxable)
+                kept = tuple(
+                    _retained_line(line, last, lease)
+                    for line in issued
+                    if line.period_start <= last
                 )
+                subtotal, base, tax = line_totals(kept, self._issue_rate(invoice, taxable))
             # Preserve independent adjustments. The original lines remain the as-issued record.
             delta = subtotal + tax - invoice.subtotal_cents - invoice.tax_cents
             if delta == 0:
                 continue
             reason = f"lease {lease.code} terminated on {last} (invoice {invoice.number})"
-            PeriodStore(self._database, self._audit).assert_open(invoice.period_start, what=reason)
+            PeriodStore(self._database, self._audit).assert_open(
+                date.fromisoformat(occurred_at[:10]), what=reason
+            )
             PaymentStore(self._database, self._audit).release_excess(
                 invoice.id,
                 total_cents=invoice.total_cents + delta,
@@ -387,3 +399,25 @@ class InvoiceService(AuditedComponent):
             refused=len(result.failures),
             failures=list(result.failures),
         )
+
+
+def _retained_line(line: InvoiceLine, last: date, lease: Lease) -> BillingLine:
+    """Clip the original price to the occupied days, preserving one-off charges.
+
+    Older books kept only the extended line amount. Use its share of the original
+    interval, including any abatement, without looking up a current price.
+    """
+    period = Period(line.period_start, min(last, line.period_end))
+    amount = line.amount_cents
+    if period.end < line.period_end and not line.fixed_charge:
+        fraction = period_fraction(period, lease.proration_basis)
+        if line.monthly_cents is None:
+            fraction /= period_fraction(
+                Period(line.period_start, line.period_end), lease.proration_basis
+            )
+        else:
+            amount = line.monthly_cents
+        amount = apply_ratio(amount, fraction.numerator, fraction.denominator)
+    return BillingLine(
+        line.charge_code_id, line.description, period, amount, line.taxable, line.source
+    )

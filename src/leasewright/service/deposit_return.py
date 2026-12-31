@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.store.deposits import DepositStore
 from leasewright.wiring import AuditedComponent
 
@@ -26,7 +27,7 @@ ENDED_SQL = (
 )
 
 ARREARS_SQL = (
-    "SELECT COALESCE(sum(b.outstanding_cents), 0) AS outstanding FROM invoice_balances b "
+    "SELECT COALESCE(sum(b.outstanding_cents), 0) AS outstanding FROM balances b "
     "JOIN leases l ON l.id = b.lease_id "
     "WHERE l.code = ? AND b.status IN ('issued', 'part_paid')"
 )
@@ -111,7 +112,10 @@ class DepositReturnService(AuditedComponent):
                     days_since_end=(as_of - ended_on).days,
                     held_cents=held,
                     outstanding_cents=int(
-                        self._database.scalar(ARREARS_SQL, (lease["lease_code"],)) or 0
+                        movements(
+                            self._database, ARREARS_SQL, (lease["lease_code"],), through=as_of
+                        )[0][0]
+                        or 0
                     ),
                 )
             )

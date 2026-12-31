@@ -23,7 +23,7 @@ ISSUED_SQL = (
 ADJUSTED_SQL = (
     "SELECT count(*) AS corrections FROM invoice_adjustments a "
     "JOIN invoices i ON i.id = a.invoice_id "
-    "WHERE substr(a.created_at, 1, 10) BETWEEN ? AND ?"
+    "WHERE a.posted_on BETWEEN ? AND ?"
 )
 
 

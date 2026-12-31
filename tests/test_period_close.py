@@ -106,15 +106,20 @@ def test_an_adjustment_to_a_closed_invoice_is_refused(
         lease_code=active_lease.code, day=date(2026, 1, 15), actor=ACTOR, occurred_at=STAMP
     )
     periods.close(actor=ACTOR, occurred_at=STAMP, month="2026-01")
+    store = InvoiceStore(database, audit)
     with pytest.raises(RuleViolation) as caught:
-        InvoiceStore(database, audit).adjust(
-            record.id,
-            amount_cents=-1000,
-            reason="goodwill",
-            actor=ACTOR,
-            occurred_at="2026-02-02T09:00:00+02:00",
+        store.adjust(
+            record.id, amount_cents=-1000, reason="goodwill", actor=ACTOR, occurred_at=STAMP
         )
     assert "2026-01" in str(caught.value)
+    corrected = store.adjust(
+        record.id,
+        amount_cents=-1000,
+        reason="goodwill",
+        actor=ACTOR,
+        occurred_at="2026-02-02T09:00:00+02:00",
+    )
+    assert corrected.total_cents == 299_000
 
 
 def test_reopening_lets_the_correction_through(

@@ -12,19 +12,22 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 LINES_SQL = (
-    "SELECT i.number AS invoice_number, i.issue_date, i.status, l.code AS lease_code, "
+    "SELECT i.number AS invoice_number, il.day AS issue_date, "
+    "CASE WHEN il.kind='invoice' THEN b.status ELSE il.kind END AS status, l.code AS lease_code, "
     "pt.legal_name AS tenant, p.code AS property_code, c.code AS charge_code, "
     "il.description, il.period_start, il.period_end, il.amount_cents, il.taxable "
-    "FROM invoice_lines il JOIN invoices i ON i.id = il.invoice_id "
-    "JOIN charge_codes c ON c.id = il.charge_code_id "
+    "FROM posting_lines il JOIN invoices i ON i.id = il.invoice_id "
+    "JOIN codes c ON c.id IS il.charge_code_id "
+    "LEFT JOIN balances b ON b.invoice_id=i.id "
     "JOIN leases l ON l.id = i.lease_id JOIN parties pt ON pt.id = l.party_id "
     "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-    "WHERE i.status != 'void' AND i.period_start >= ? AND i.period_start <= ? "
+    "WHERE il.posting_day BETWEEN ? AND ? "
     "AND (? IS NULL OR p.code = ?) "
-    "ORDER BY i.issue_date, i.number, il.id"
+    "ORDER BY il.day, i.number, il.id"
 )
 
 
@@ -81,9 +84,12 @@ class LedgerService(AuditedComponent):
                 amount_cents=int(row["amount_cents"]),
                 taxable=bool(row["taxable"]),
             )
-            for row in self._database.query(
+            for row in movements(
+                self._database,
                 LINES_SQL,
                 (from_date.isoformat(), to_date.isoformat(), property_code, property_code),
+                through=to_date,
+                monthly=True,
             )
         ]
 

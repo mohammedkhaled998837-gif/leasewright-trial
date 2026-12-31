@@ -11,17 +11,24 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
-BALANCE_SQL = (
-    "SELECT p.id, p.received_on, p.amount_cents, p.unapplied_cents, p.reference, "
-    "l.code AS lease_code, "
-    "COALESCE((SELECT sum(pa.amount_cents) FROM payment_applications pa "
-    "WHERE pa.payment_id = p.id), 0) AS applied_cents "
-    "FROM payments p JOIN leases l ON l.id = p.lease_id "
-    "WHERE p.received_on <= ? "
-    "ORDER BY p.received_on DESC, p.id DESC"
-)
+# Rewind the stored remainder by later postings. Recomputing both sides from
+# applications would conceal the discrepancy this reconciliation is meant to find.
+BALANCE_SQL = """
+SELECT p.id,p.received_on,p.reference,l.code AS lease_code,
+       sum(CASE WHEN m.account='cash' AND m.day<=c.day THEN m.amount_cents ELSE 0 END)
+           AS amount_cents,
+       sum(CASE WHEN m.account='application' AND m.day<=c.day THEN m.amount_cents ELSE 0 END)
+           AS applied_cents,
+       p.unapplied_cents+sum(CASE WHEN m.day<=c.day THEN 0
+                                WHEN m.account='cash' THEN -m.amount_cents
+                                ELSE m.amount_cents END) AS unapplied_cents
+FROM payments p JOIN leases l ON l.id=p.lease_id
+JOIN movements m ON m.payment_id=p.id CROSS JOIN cutoff c
+WHERE p.received_on<=c.day GROUP BY p.id ORDER BY p.received_on DESC,p.id DESC
+"""
 
 
 @dataclass(frozen=True)
@@ -59,7 +66,7 @@ class PaymentBalanceService(AuditedComponent):
     """One query over every payment and the applications against it."""
 
     def rows(self, *, as_of: date) -> tuple[list[PaymentBalanceRow], PaymentBalanceTotal]:
-        found = self._database.query(BALANCE_SQL, (as_of.isoformat(),))
+        found = movements(self._database, BALANCE_SQL, through=as_of)
         rows = [
             PaymentBalanceRow(
                 payment_id=int(row["id"]),

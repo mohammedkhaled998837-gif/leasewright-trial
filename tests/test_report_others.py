@@ -5,10 +5,14 @@ from __future__ import annotations
 import csv
 import io
 import json
+from datetime import date
 from pathlib import Path
+from unittest.mock import patch
 
 from click.testing import CliRunner
 
+from leasewright.cli.context import AppContext
+from leasewright.config import AppConfig
 from test_cli import run_cli, seed
 
 
@@ -1494,19 +1498,28 @@ def test_a_write_off_dated_before_the_invoice_was_issued_is_refused(tmp_path: Pa
     db_path = str(tmp_path / "roll.db")
     seed(runner, db_path)
     run_cli(runner, db_path, "lease", "update", "L-1", "--end", "2028-12-31")
-    run_cli(runner, db_path, "invoice", "generate", "--lease", "L-1", "--day", "2027-06-01")
-    run_cli(runner, db_path, "invoice", "issue", "L-1/2027-06")
-    result = run_cli(
-        runner,
-        db_path,
-        "invoice",
-        "write-off",
-        "L-1/2027-06",
-        "--amount-cents",
-        "100",
-        "--reason",
-        "gone",
-    )
+    generate = ("invoice", "generate", "--lease", "L-1", "--day", "2027-06-01")
+    with patch.object(AppConfig, "now_date", return_value=date(2027, 5, 31)):
+        future = run_cli(runner, db_path, *generate)
+        assert future.exit_code == 1 and "future" in future.output
+    with (
+        patch.object(AppConfig, "now_date", return_value=date(2027, 6, 1)),
+        patch.object(AppContext, "stamp", return_value="2027-06-01T10:00:00+02:00"),
+    ):
+        assert run_cli(runner, db_path, *generate).exit_code == 0
+        assert run_cli(runner, db_path, "invoice", "issue", "L-1/2027-06").exit_code == 0
+    with patch.object(AppContext, "stamp", return_value="2027-05-31T10:00:00+02:00"):
+        result = run_cli(
+            runner,
+            db_path,
+            "invoice",
+            "write-off",
+            "L-1/2027-06",
+            "--amount-cents",
+            "100",
+            "--reason",
+            "gone",
+        )
     assert result.exit_code == 1
     assert "E_RULE_VIOLATION" in result.output
 

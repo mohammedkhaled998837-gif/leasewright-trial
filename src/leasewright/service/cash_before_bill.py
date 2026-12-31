@@ -11,12 +11,13 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 ORDER_SQL = (
     "SELECT p.id AS payment_id, i.number, l.code AS lease_code, p.received_on, i.issue_date, "
     "pa.amount_cents "
-    "FROM payment_applications pa "
+    "FROM matched pa "
     "JOIN payments p ON p.id = pa.payment_id "
     "JOIN invoices i ON i.id = pa.invoice_id "
     "JOIN leases l ON l.id = p.lease_id "
@@ -55,7 +56,7 @@ class CashBeforeBillService(AuditedComponent):
     """One query over the applications, the payments and the bills they settle."""
 
     def rows(self, *, as_of: date) -> tuple[list[CashBeforeBillRow], CashBeforeBillTotal]:
-        found = self._database.query(ORDER_SQL, (as_of.isoformat(),))
+        found = movements(self._database, ORDER_SQL, (as_of.isoformat(),), through=as_of)
         rows = [
             CashBeforeBillRow(
                 payment_id=int(row["payment_id"]),

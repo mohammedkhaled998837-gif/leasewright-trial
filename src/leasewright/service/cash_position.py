@@ -13,6 +13,7 @@ from datetime import date
 
 from leasewright.calendar_math import Period
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.service.owner_statement import OwnerStatementService
 from leasewright.wiring import AuditedComponent
 
@@ -52,15 +53,15 @@ class CashPositionService(AuditedComponent):
         because it returns a surplus that was never applied to a bill, but a cash position that
         leaves it out says the property still holds money it has already returned.
         """
-        value = self._database.scalar(
-            "SELECT COALESCE(sum(r.amount_cents), 0) FROM payment_refunds r "
-            "JOIN payments pay ON pay.id = r.payment_id "
-            "JOIN leases l ON l.id = pay.lease_id JOIN units u ON u.id = l.unit_id "
-            "JOIN properties p ON p.id = u.property_id "
-            "WHERE p.code = ? AND substr(r.occurred_at, 1, 10) BETWEEN ? AND ?",
+        rows = movements(
+            self._database,
+            "SELECT -sum(m.amount_cents) FROM movements m "
+            "JOIN leases l ON l.id=m.lease_id JOIN units u ON u.id=l.unit_id "
+            "JOIN properties p ON p.id=u.property_id WHERE p.code=? AND m.kind='refund' "
+            "AND m.day BETWEEN ? AND ?",
             (property_code, period.start.isoformat(), period.end.isoformat()),
         )
-        return int(value or 0)
+        return int(rows[0][0] or 0)
 
     def build(self, *, property_code: str, period: Period) -> CashPosition:
         statement = OwnerStatementService(self._database, self._audit).build(

@@ -10,13 +10,15 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 REFERENCE_SQL = (
     "SELECT p.id, p.received_on, p.amount_cents, p.method, l.code AS lease_code, "
     "p.reference, p.reversed_on "
     "FROM payments p JOIN leases l ON l.id = p.lease_id "
-    "WHERE p.reversed_on IS NULL AND p.received_on <= ? "
+    "WHERE (p.reversed_on IS NULL OR substr(p.reversed_on,1,10)>(SELECT day FROM cutoff)) "
+    "AND p.received_on <= ? "
     "AND (p.reference IS NULL OR trim(p.reference) = '') "
     "ORDER BY p.received_on DESC, p.id DESC"
 )
@@ -45,7 +47,7 @@ class PaymentNoReferenceService(AuditedComponent):
     """One query over the payments and the reference they should carry."""
 
     def rows(self, *, as_of: date) -> tuple[list[NoReferenceRow], NoReferenceTotal]:
-        found = self._database.query(REFERENCE_SQL, (as_of.isoformat(),))
+        found = movements(self._database, REFERENCE_SQL, (as_of.isoformat(),), through=as_of)
         rows = [
             NoReferenceRow(
                 payment_id=int(row["id"]),

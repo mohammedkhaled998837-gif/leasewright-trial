@@ -13,29 +13,18 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
-ADJUSTMENTS_SQL = (
-    "SELECT a.created_at AS at, i.number AS number, l.code AS lease_code, "
-    "pt.legal_name AS tenant, a.amount_cents, a.reason, 'adjustment' AS kind "
-    "FROM invoice_adjustments a JOIN invoices i ON i.id = a.invoice_id "
-    "JOIN leases l ON l.id = i.lease_id JOIN parties pt ON pt.id = l.party_id "
-    "WHERE a.created_at >= ? AND a.created_at <= ? "
-    "AND (? IS NULL OR l.id IN (SELECT l2.id FROM leases l2 JOIN units u ON u.id = l2.unit_id "
-    "JOIN properties p ON p.id = u.property_id WHERE p.code = ?)) "
-    "ORDER BY a.created_at, a.id"
-)
-
-WRITE_OFFS_SQL = (
-    "SELECT w.occurred_at AS at, i.number AS number, l.code AS lease_code, "
-    "pt.legal_name AS tenant, w.amount_cents, w.reason, 'write-off' AS kind "
-    "FROM write_offs w JOIN invoices i ON i.id = w.invoice_id "
-    "JOIN leases l ON l.id = i.lease_id JOIN parties pt ON pt.id = l.party_id "
-    "WHERE w.occurred_at >= ? AND w.occurred_at <= ? "
-    "AND (? IS NULL OR l.id IN (SELECT l2.id FROM leases l2 JOIN units u ON u.id = l2.unit_id "
-    "JOIN properties p ON p.id = u.property_id WHERE p.code = ?)) "
-    "ORDER BY w.occurred_at, w.id"
-)
+ADJUSTMENTS_SQL = """
+SELECT m.day AS at,m.number,l.code AS lease_code,pt.legal_name AS tenant,
+       m.amount_cents,m.reason,
+       CASE WHEN m.account='loss' OR m.kind='void' THEN m.kind ELSE 'adjustment' END AS kind
+FROM through_day m JOIN leases l ON l.id=m.lease_id JOIN parties pt ON pt.id=l.party_id
+JOIN units u ON u.id=l.unit_id JOIN properties p ON p.id=u.property_id
+WHERE m.account IN ('bill','loss') AND m.kind!='invoice' AND m.day BETWEEN ? AND ?
+AND (? IS NULL OR p.code=?) ORDER BY m.day,m.ref
+"""
 
 
 @dataclass(frozen=True)
@@ -64,23 +53,10 @@ class AdjustmentRegisterService(AuditedComponent):
     def rows(
         self, *, from_date: date, to_date: date, property_code: str | None = None
     ) -> list[AdjustmentRow]:
-        start = f"{from_date.isoformat()}T00:00:00"
-        end = f"{to_date.isoformat()}T23:59:59"
-        window = (start, end, property_code, property_code)
-        found: list[AdjustmentRow] = []
-        for sql in (ADJUSTMENTS_SQL, WRITE_OFFS_SQL):
-            for row in self._database.query(sql, window):
-                found.append(
-                    AdjustmentRow(
-                        at=row["at"],
-                        kind=row["kind"],
-                        number=row["number"],
-                        lease_code=row["lease_code"],
-                        tenant=row["tenant"],
-                        amount_cents=int(row["amount_cents"]),
-                        reason=row["reason"],
-                    )
-                )
+        window = (from_date.isoformat(), to_date.isoformat(), property_code, property_code)
+        found = [
+            AdjustmentRow(**dict(row)) for row in movements(self._database, ADJUSTMENTS_SQL, window)
+        ]
         return sorted(found, key=lambda item: (item.at, item.number))
 
     def totals(self, rows: list[AdjustmentRow]) -> list[AdjustmentTotal]:

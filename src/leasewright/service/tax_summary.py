@@ -17,6 +17,7 @@ from datetime import date
 
 from leasewright.errors import UnusableInput
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 
@@ -36,7 +37,7 @@ class TaxRow:
         Zero when nothing taxable was billed, which is the honest answer for a
         month of exempt charges.
         """
-        if self.taxable_cents <= 0:
+        if self.taxable_cents == 0:
             return 0
         return round(self.tax_cents * 10_000 / self.taxable_cents)
 
@@ -69,30 +70,17 @@ class TaxSummaryService(AuditedComponent):
         """Tax charged on invoices whose period starts inside the window."""
         if period_end < period_start:
             raise UnusableInput("the window ends before it starts", field="period_end")
-        rows = self._database.query(
-            "WITH taxable AS ("
-            "  SELECT invoice_id, sum(amount_cents) AS base_cents FROM invoice_lines "
-            "  WHERE taxable = 1 GROUP BY invoice_id"
-            "), credits AS ("
-            "  SELECT invoice_id, sum(taxable_cents) AS taxable_cents, "
-            "  sum(tax_cents) AS tax_cents FROM invoice_adjustments "
-            "  WHERE amount_cents < 0 GROUP BY invoice_id"
-            ") "
-            "SELECT p.code AS property_code, substr(i.period_start, 1, 7) AS month, "
-            "count(i.id) AS invoices, "
-            "COALESCE(sum(t.base_cents), 0) "
-            "+ COALESCE(sum(c.taxable_cents), 0) AS taxable_cents, "
-            "COALESCE(sum(i.tax_cents), 0) + COALESCE(sum(c.tax_cents), 0) AS tax_cents, "
-            "COALESCE(sum(i.total_cents), 0) AS total_cents "
-            "FROM invoices i "
-            "JOIN leases l ON l.id = i.lease_id "
-            "JOIN units u ON u.id = l.unit_id "
-            "JOIN properties p ON p.id = u.property_id "
-            "LEFT JOIN taxable t ON t.invoice_id = i.id "
-            "LEFT JOIN credits c ON c.invoice_id = i.id "
-            "WHERE i.status != 'void' AND i.period_start >= ? AND i.period_start <= ? "
+        rows = movements(
+            self._database,
+            "SELECT p.code AS property_code, substr(m.posting_day,1,7) AS month,"
+            "sum(m.kind='invoice') AS invoices, sum(m.taxable_cents) AS taxable_cents,"
+            "sum(m.tax_cents) AS tax_cents,sum(m.amount_cents) AS total_cents "
+            "FROM billings m JOIN leases l ON l.id=m.lease_id "
+            "JOIN units u ON u.id=l.unit_id JOIN properties p ON p.id=u.property_id "
+            "WHERE m.posting_day BETWEEN ? AND ? "
             "AND (? IS NULL OR p.code = ?) "
-            "GROUP BY p.code, month ORDER BY month, p.code",
+            "GROUP BY p.code, month HAVING sum(m.kind='void')=0 OR sum(m.amount_cents)!=0 "
+            "OR sum(m.tax_cents)!=0 OR sum(m.taxable_cents)!=0 ORDER BY month, p.code",
             (
                 period_start.isoformat(),
                 period_end.isoformat(),
@@ -127,19 +115,20 @@ class TaxSummaryService(AuditedComponent):
         """
         if period_end < period_start:
             raise UnusableInput("the window ends before it starts", field="period_end")
-        rows = self._database.query(
+        rows = movements(
+            self._database,
             "SELECT cc.code AS charge_code, cc.name AS charge_name, count(il.id) AS lines, "
             "COALESCE(sum(CASE WHEN il.taxable = 1 THEN il.amount_cents ELSE 0 END), 0) "
             "AS taxable_cents, "
             "COALESCE(sum(CASE WHEN il.taxable = 0 THEN il.amount_cents ELSE 0 END), 0) "
             "AS exempt_cents "
-            "FROM invoice_lines il "
+            "FROM posting_lines il "
             "JOIN invoices i ON i.id = il.invoice_id "
-            "JOIN charge_codes cc ON cc.id = il.charge_code_id "
+            "JOIN codes cc ON cc.id IS il.charge_code_id "
             "JOIN leases l ON l.id = i.lease_id "
             "JOIN units u ON u.id = l.unit_id "
             "JOIN properties p ON p.id = u.property_id "
-            "WHERE i.status != 'void' AND i.period_start >= ? AND i.period_start <= ? "
+            "WHERE il.posting_day BETWEEN ? AND ? "
             "AND (? IS NULL OR p.code = ?) "
             "GROUP BY cc.code, cc.name ORDER BY taxable_cents DESC, cc.code",
             (
@@ -175,7 +164,7 @@ class PropertyTax:
     @property
     def rate_bp(self) -> int:
         """The rate the tax came out at, so two properties compare on one scale."""
-        if self.taxable_cents <= 0:
+        if self.taxable_cents == 0:
             return 0
         return self.tax_cents * 10_000 // self.taxable_cents
 
@@ -217,7 +206,7 @@ class PeriodTax:
     @property
     def rate_bp(self) -> int:
         """The rate the tax came out at, so two periods compare on one scale."""
-        if self.taxable_cents <= 0:
+        if self.taxable_cents == 0:
             return 0
         return self.tax_cents * 10_000 // self.taxable_cents
 

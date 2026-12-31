@@ -34,22 +34,35 @@ def credit_split(
     taxable_base_cents: int,
     invoice_tax_cents: int,
     already_credited_tax_cents: int = 0,
+    already_credited_base_cents: int = 0,
+    prior_gross_cents: int = 0,
 ) -> CreditSplit:
     """Split a credit note into the taxable supply it reverses and the tax it gives back.
 
     ``already_credited_tax_cents`` is the tax earlier credits on the same invoice gave back,
-    stored negative. Neither number can take back more than the invoice charged, so no month
-    can end up with negative tax or a negative taxable base.
+    stored negative. Use gross consideration as the denominator for both components.
+    Each reversal is capped at the original component less prior credits.
     """
     if amount_cents >= 0 or subtotal_cents <= 0:
         return CreditSplit(0, 0)
-    # A share of cents is a ratio of integers, so it is rounded the way every other amount in
-    # the repository is: half away from zero. round() on the float breaks the tie to the even
-    # cent and quietly gives back a cent less base and a cent less tax on such a credit.
-    share = apply_ratio(abs(amount_cents), taxable_base_cents, subtotal_cents)
-    share = min(share, taxable_base_cents)
-    if share <= 0 or invoice_tax_cents <= 0:
-        return CreditSplit(-share, 0)
-    tax = apply_ratio(share, invoice_tax_cents, taxable_base_cents)
-    remaining = invoice_tax_cents + already_credited_tax_cents
-    return CreditSplit(-share, -min(tax, max(remaining, 0)))
+    gross = subtotal_cents + invoice_tax_cents
+    amount = min(abs(amount_cents), gross)
+
+    # Round a running share, then subtract the previous share. Many small
+    # credits therefore return the same last cent as one combined credit.
+    def share(component: int, returned: int) -> int:
+        total = apply_ratio(min(gross, prior_gross_cents + amount), component, gross)
+        previous = apply_ratio(min(gross, prior_gross_cents), component, gross)
+        return max(0, min(component + returned, total - previous))
+
+    tax = share(invoice_tax_cents, already_credited_tax_cents)
+    # At an exact half-cent both rounded shares can round up. When there
+    # is no exempt line every cent left after tax belongs to the taxable base.
+    remaining = max(0, taxable_base_cents + already_credited_base_cents)
+    base = (
+        remaining
+        if taxable_base_cents == subtotal_cents
+        else share(taxable_base_cents, already_credited_base_cents)
+    )
+    base = min(base, amount - tax)
+    return CreditSplit(-base, -tax)

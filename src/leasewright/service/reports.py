@@ -1,9 +1,4 @@
-"""Read-only reports over the whole portfolio.
-
-Each report is one set-based query plus, where a derived amount is needed, a
-single follow-up query for every lease at once. No report loops a query per
-row: a rent roll for two hundred units must not become two hundred round trips.
-"""
+"""Portfolio reports for leases, collections and occupancy."""
 
 from __future__ import annotations
 
@@ -17,6 +12,7 @@ from leasewright.domain.escalations import RentStep, build_schedule, rent_on
 from leasewright.errors import RuleViolation
 from leasewright.models.lease import Escalation
 from leasewright.money import Cents, apply_ratio
+from leasewright.service.movements import movements
 from leasewright.service.portfolio_reports import ConcessionRow, DepositLiabilityRow  # noqa: F401
 from leasewright.service.totals import sum_by
 from leasewright.service.vacancy import VacantUnit
@@ -255,21 +251,18 @@ class ReportService(AuditedComponent):
     def aging(
         self, *, as_of: date, lease_code: str | None = None, bucket: str | None = None
     ) -> list[AgingRow]:
-        """Open invoices with what is still owed, bucketed by days past due.
-
-        A bucket is a question the collections desk asks one at a time ("what is over ninety
-        days"), so the filter is applied to the rows after the day count decides the bucket,
-        which is the only place the bucket exists.
-        """
-        rows = self._database.query(
+        """Age each outstanding portion at the requested cutoff."""
+        rows = movements(
+            self._database,
             "SELECT l.code AS lease_code, pt.legal_name AS tenant, b.number, b.due_date, "
             "b.outstanding_cents AS outstanding "
-            "FROM invoice_balances b JOIN leases l ON l.id = b.lease_id "
+            "FROM aged b JOIN leases l ON l.id = b.lease_id "
             "JOIN parties pt ON pt.id = l.party_id "
             "WHERE b.status IN ('issued', 'part_paid') AND (? IS NULL OR l.code = ?) "
             "AND b.outstanding_cents > 0 "
             "ORDER BY b.due_date, b.number",
             (lease_code, lease_code),
+            through=as_of,
         )
         result: list[AgingRow] = []
         for row in rows:
@@ -288,20 +281,21 @@ class ReportService(AuditedComponent):
             )
         return [row for row in result if bucket is None or row.bucket == bucket]
 
-    def aging_by_property(self, *, as_of: date, bucket: str | None = None) -> list[PropertyAging]:
-        """The same open invoices, added up per property, oldest money first.
-
-        The bucket is decided per invoice by the day count, so a bucket filter cannot move into the
-        query without moving the rule; the sum is taken here instead.
-        """
-        rows = self._database.query(
+    def aging_by_property(
+        self, *, as_of: date, lease_code: str | None = None, bucket: str | None = None
+    ) -> list[PropertyAging]:
+        """Add the same dated portions up by property."""
+        rows = movements(
+            self._database,
             "SELECT p.code AS property_code, l.code AS lease_code, b.number, b.due_date, "
             "b.outstanding_cents AS outstanding "
-            "FROM invoice_balances b JOIN leases l ON l.id = b.lease_id "
+            "FROM aged b JOIN leases l ON l.id = b.lease_id "
             "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
             "WHERE b.status IN ('issued', 'part_paid') AND b.outstanding_cents > 0 "
+            "AND (? IS NULL OR l.code=?) "
             "ORDER BY b.due_date, b.number",
-            (),
+            (lease_code, lease_code),
+            through=as_of,
         )
         grouped: dict[str, list[tuple[str, int, int]]] = {}
         for row in rows:

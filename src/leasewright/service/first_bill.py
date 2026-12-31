@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 FIRST_SQL = (
@@ -19,7 +20,7 @@ FIRST_SQL = (
     "l.start_date, l.base_rent_cents, min(i.period_start) AS first_period "
     "FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "LEFT JOIN invoices i ON i.lease_id = l.id AND i.status != 'void' "
+    "LEFT JOIN documents i ON i.lease_id = l.id AND i.status != 'void' "
     "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
     "AND (? IS NULL OR p.code = ?) "
     "GROUP BY l.id "
@@ -67,7 +68,9 @@ class FirstBillService(AuditedComponent):
         self, *, as_of: date, property_code: str | None = None
     ) -> tuple[list[FirstBillRow], FirstBillTotal]:
         day = as_of.isoformat()
-        found = self._database.query(FIRST_SQL, (day, property_code, property_code))
+        found = movements(
+            self._database, FIRST_SQL, (day, property_code, property_code), through=as_of
+        )
         rows = [
             FirstBillRow(
                 lease_code=row["lease_code"],

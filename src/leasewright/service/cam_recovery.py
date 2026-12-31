@@ -13,21 +13,22 @@ from datetime import date
 
 from leasewright.models.enums import ChargeKind, InvoiceStatus
 from leasewright.money import Cents, apply_ratio, remainder
+from leasewright.service.movements import movements
 from leasewright.store.cam import CamPoolStore
 from leasewright.store.portfolio import PropertyStore
 from leasewright.wiring import AuditedComponent
 
 BILLED_SQL = (
     "SELECT COALESCE(sum(il.amount_cents), 0) AS billed FROM invoice_lines il "
-    "JOIN invoices i ON i.id = il.invoice_id JOIN charge_codes c ON c.id = il.charge_code_id "
+    "JOIN documents i ON i.id = il.invoice_id JOIN charge_codes c ON c.id = il.charge_code_id "
     "WHERE c.kind = ? AND i.status != ? AND i.period_start >= ? AND i.period_end <= ? "
     "AND i.lease_id IN (SELECT lease_id FROM cam_allocations WHERE pool_id = ?)"
 )
 
 COLLECTED_SQL = (
-    "SELECT COALESCE(sum(a.amount_cents), 0) AS collected FROM payment_applications a "
+    "SELECT COALESCE(sum(a.amount_cents), 0) AS collected FROM matched a "
     "JOIN invoice_lines il ON il.invoice_id = a.invoice_id "
-    "JOIN invoices i ON i.id = il.invoice_id JOIN charge_codes c ON c.id = il.charge_code_id "
+    "JOIN documents i ON i.id = il.invoice_id JOIN charge_codes c ON c.id = il.charge_code_id "
     "WHERE c.kind = ? AND i.status != ? AND i.period_start >= ? AND i.period_end <= ? "
     "AND i.lease_id IN (SELECT lease_id FROM cam_allocations WHERE pool_id = ?)"
 )
@@ -90,8 +91,10 @@ class CamRecoveryService(AuditedComponent):
                 year_end.isoformat(),
                 pool.id,
             )
-            billed = int(self._database.scalar(BILLED_SQL, window) or 0)
-            collected = int(self._database.scalar(COLLECTED_SQL, window) or 0)
+            billed = int(movements(self._database, BILLED_SQL, window, through=year_end)[0][0] or 0)
+            collected = int(
+                movements(self._database, COLLECTED_SQL, window, through=year_end)[0][0] or 0
+            )
             found.append(
                 CamRecoveryRow(
                     property_code=names.get(pool.property_id, str(pool.property_id)),

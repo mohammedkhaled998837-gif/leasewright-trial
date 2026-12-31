@@ -13,19 +13,20 @@ from datetime import date
 
 from leasewright.errors import UnusableInput
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 MIX_SQL = (
     "SELECT cc.kind AS kind, count(il.id) AS lines, count(DISTINCT i.lease_id) AS leases, "
     "COALESCE(sum(il.amount_cents), 0) AS billed_cents, "
     "COALESCE(sum(CASE WHEN il.taxable = 1 THEN il.amount_cents ELSE 0 END), 0) AS taxable_cents "
-    "FROM invoice_lines il "
+    "FROM posting_lines il "
     "JOIN invoices i ON i.id = il.invoice_id "
-    "JOIN charge_codes cc ON cc.id = il.charge_code_id "
+    "JOIN codes cc ON cc.id IS il.charge_code_id "
     "JOIN leases l ON l.id = i.lease_id "
     "JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "WHERE i.status != 'void' AND i.period_start >= ? AND i.period_start <= ? "
+    "WHERE il.posting_day BETWEEN ? AND ? "
     "AND (? IS NULL OR p.code = ?) "
     "GROUP BY cc.kind ORDER BY billed_cents DESC, cc.kind"
 )
@@ -36,29 +37,29 @@ PROPERTY_MIX_SQL = (
     "COALESCE(sum(il.amount_cents), 0) AS billed_cents, "
     "COALESCE(sum(CASE WHEN il.taxable = 1 THEN il.amount_cents ELSE 0 END), 0) AS taxable_cents, "
     "COALESCE(sum(CASE WHEN cc.kind = 'rent' THEN il.amount_cents ELSE 0 END), 0) AS rent_cents "
-    "FROM invoice_lines il "
+    "FROM posting_lines il "
     "JOIN invoices i ON i.id = il.invoice_id "
-    "JOIN charge_codes cc ON cc.id = il.charge_code_id "
+    "JOIN codes cc ON cc.id IS il.charge_code_id "
     "JOIN leases l ON l.id = i.lease_id "
     "JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "WHERE i.status != 'void' AND i.period_start >= ? AND i.period_start <= ? "
+    "WHERE il.posting_day BETWEEN ? AND ? "
     "AND (? IS NULL OR p.code = ?) "
     "GROUP BY p.code ORDER BY billed_cents DESC, p.code"
 )
 
 PERIOD_MIX_SQL = (
-    "SELECT substr(i.period_start, 1, 7) AS month, count(il.id) AS lines, "
+    "SELECT substr(il.posting_day, 1, 7) AS month, count(il.id) AS lines, "
     "count(DISTINCT i.lease_id) AS leases, "
     "COALESCE(sum(il.amount_cents), 0) AS billed_cents, "
     "COALESCE(sum(CASE WHEN il.taxable = 1 THEN il.amount_cents ELSE 0 END), 0) AS taxable_cents "
-    "FROM invoice_lines il "
+    "FROM posting_lines il "
     "JOIN invoices i ON i.id = il.invoice_id "
-    "JOIN charge_codes cc ON cc.id = il.charge_code_id "
+    "JOIN codes cc ON cc.id IS il.charge_code_id "
     "JOIN leases l ON l.id = i.lease_id "
     "JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "WHERE i.status != 'void' AND i.period_start >= ? AND i.period_start <= ? "
+    "WHERE il.posting_day BETWEEN ? AND ? "
     "AND (? IS NULL OR p.code = ?) "
     "GROUP BY month ORDER BY month"
 )
@@ -171,7 +172,8 @@ class RevenueMixService(AuditedComponent):
                 billed_cents=int(row["billed_cents"]),
                 taxable_cents=int(row["taxable_cents"]),
             )
-            for row in self._database.query(
+            for row in movements(
+                self._database,
                 MIX_SQL,
                 (from_date.isoformat(), to_date.isoformat(), property_code, property_code),
             )
@@ -188,7 +190,8 @@ class RevenueMixService(AuditedComponent):
         """The window per quarter or year, earliest first, so the mix is read per filed period."""
         if to_date < from_date:
             raise UnusableInput("the window ends before it starts", field="to_date")
-        months = self._database.query(
+        months = movements(
+            self._database,
             PERIOD_MIX_SQL,
             (from_date.isoformat(), to_date.isoformat(), property_code, property_code),
         )
@@ -229,7 +232,8 @@ class RevenueMixService(AuditedComponent):
                 taxable_cents=int(row["taxable_cents"]),
                 rent_cents=int(row["rent_cents"]),
             )
-            for row in self._database.query(
+            for row in movements(
+                self._database,
                 PROPERTY_MIX_SQL,
                 (from_date.isoformat(), to_date.isoformat(), property_code, property_code),
             )

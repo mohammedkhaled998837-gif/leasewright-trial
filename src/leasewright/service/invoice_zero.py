@@ -10,13 +10,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 ZERO_SQL = (
     "SELECT i.number, l.code AS lease_code, p.code AS property_code, i.period_start, "
     "i.period_end, i.total_cents, "
     "(SELECT count(*) FROM invoice_lines il WHERE il.invoice_id = i.id) AS lines "
-    "FROM invoices i JOIN leases l ON l.id = i.lease_id "
+    "FROM documents i JOIN leases l ON l.id = i.lease_id "
     "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "WHERE i.status != 'void' AND i.total_cents = 0 AND i.period_end <= ? "
     "ORDER BY i.period_start DESC, i.number"
@@ -52,7 +53,7 @@ class ZeroInvoiceService(AuditedComponent):
     """One query over the bills whose total is zero."""
 
     def rows(self, *, as_of: date) -> tuple[list[ZeroInvoiceRow], ZeroInvoiceTotal]:
-        found = self._database.query(ZERO_SQL, (as_of.isoformat(),))
+        found = movements(self._database, ZERO_SQL, (as_of.isoformat(),), through=as_of)
         rows = [
             ZeroInvoiceRow(
                 number=str(row["number"]),

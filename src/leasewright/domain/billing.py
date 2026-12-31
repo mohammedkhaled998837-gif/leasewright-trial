@@ -56,6 +56,8 @@ class BillingLine:
     amount_cents: Cents
     taxable: bool
     source: str
+    monthly_cents: int | None = None
+    fixed_charge: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,6 +123,7 @@ def rent_lines(
             amount_cents=amount,
             taxable=False,
             source=RENT_SOURCE,
+            monthly_cents=_step_amount,
         )
         for (chunk, _fraction, _step_amount), amount in zip(priced, amounts, strict=True)
         if amount != 0
@@ -170,6 +173,10 @@ def recurring_lines(
                 amount_cents=amount,
                 taxable=code.taxable,
                 source=RECURRING_SOURCE,
+                monthly_cents=charge.amount_cents
+                if charge.frequency is Frequency.MONTHLY
+                else None,
+                fixed_charge=charge.frequency is not Frequency.MONTHLY,
             )
         )
     return lines

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 GUARANTEES_SQL = (
@@ -26,7 +27,7 @@ GUARANTEES_SQL = (
 )
 
 ARREARS_SQL = (
-    "SELECT COALESCE(sum(b.outstanding_cents), 0) AS outstanding FROM invoice_balances b "
+    "SELECT COALESCE(sum(b.outstanding_cents), 0) AS outstanding FROM balances b "
     "JOIN leases l ON l.id = b.lease_id "
     "WHERE l.code = ? AND b.status IN ('issued', 'part_paid')"
 )
@@ -111,7 +112,10 @@ class GuaranteeExpiryService(AuditedComponent):
                     if row["end_date"] is None
                     else date.fromisoformat(row["end_date"]),
                     outstanding_cents=int(
-                        self._database.scalar(ARREARS_SQL, (row["lease_code"],)) or 0
+                        movements(self._database, ARREARS_SQL, (row["lease_code"],), through=as_of)[
+                            0
+                        ][0]
+                        or 0
                     ),
                     days_left=(expires_on - as_of).days,
                 )

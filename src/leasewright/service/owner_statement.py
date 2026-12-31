@@ -13,6 +13,7 @@ from datetime import date
 
 from leasewright.errors import NotFound, UnusableInput
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 
@@ -70,17 +71,30 @@ class OwnerStatementService(AuditedComponent):
         if property_id is None:
             raise NotFound("property", property_code)
         window = (property_code, period_start.isoformat(), period_end.isoformat())
+        totals = movements(
+            self._database,
+            """
+            SELECT count(DISTINCT CASE WHEN kind='invoice' THEN lease_id END) AS leases,
+            sum(CASE WHEN account='bill' AND kind='credit note'
+                THEN tax_cents-amount_cents ELSE 0 END) AS credits,
+            sum(CASE WHEN account='loss' THEN amount_cents ELSE 0 END) AS losses,
+            sum(CASE WHEN account='application' THEN amount_cents ELSE 0 END) AS collected
+            FROM movements m JOIN leases l ON l.id=m.lease_id JOIN units u ON u.id=l.unit_id
+            JOIN properties p ON p.id=u.property_id WHERE p.code=? AND posting_day BETWEEN ? AND ?
+            """,
+            window,
+        )[0]
         lines = self._lines(property_code, period_start, period_end)
         return OwnerStatement(
             property_code=property_code,
             period_start=period_start,
             period_end=period_end,
-            leases_billed=self._leases_billed(*window),
+            leases_billed=int(totals["leases"]),
             billed_cents=sum(line.billed_cents for line in lines),
-            credited_cents=self._credited(property_code, period_start, period_end),
-            written_off_cents=self._written_off(property_code, period_start, period_end),
-            collected_cents=self._collected(*window),
-            arrears_cents=self._arrears(property_code),
+            credited_cents=int(totals["credits"] or 0),
+            written_off_cents=int(totals["losses"] or 0),
+            collected_cents=int(totals["collected"] or 0),
+            arrears_cents=self._arrears(property_code, period_end),
             deposits_held_cents=self._deposits(property_code, period_end),
             distributed_cents=self._distributed(property_code, period_start, period_end),
             lines=lines,
@@ -88,14 +102,15 @@ class OwnerStatementService(AuditedComponent):
 
     def _lines(self, property_code: str, start: date, end: date) -> tuple[OwnerLine, ...]:
         """Billed by charge code for the periods that start inside the window."""
-        rows = self._database.query(
+        rows = movements(
+            self._database,
             "SELECT c.code, c.name, COALESCE(sum(il.amount_cents), 0) AS billed "
-            "FROM invoice_lines il JOIN invoices i ON i.id = il.invoice_id "
-            "JOIN charge_codes c ON c.id = il.charge_code_id "
+            "FROM posting_lines il JOIN invoices i ON i.id = il.invoice_id "
+            "JOIN codes c ON c.id IS il.charge_code_id "
             "JOIN leases l ON l.id = i.lease_id JOIN units u ON u.id = l.unit_id "
             "JOIN properties p ON p.id = u.property_id "
-            "WHERE p.code = ? AND i.status != 'void' "
-            "AND il.period_start >= ? AND il.period_start <= ? "
+            "WHERE p.code = ? AND il.kind!='credit note' "
+            "AND il.line_day BETWEEN ? AND ? "
             "GROUP BY c.id, c.code, c.name ORDER BY c.code",
             (property_code, start.isoformat(), end.isoformat()),
         )
@@ -108,82 +123,34 @@ class OwnerStatementService(AuditedComponent):
             for row in rows
         )
 
-    def _leases_billed(self, property_code: str, start: str, end: str) -> int:
-        value = self._database.scalar(
-            "SELECT count(DISTINCT i.lease_id) FROM invoices i "
-            "JOIN leases l ON l.id = i.lease_id JOIN units u ON u.id = l.unit_id "
-            "JOIN properties p ON p.id = u.property_id "
-            "WHERE p.code = ? AND i.status != 'void' "
-            "AND i.period_start >= ? AND i.period_start <= ?",
-            (property_code, start, end),
-        )
-        return int(value or 0)
-
-    def _collected(self, property_code: str, start: str, end: str) -> Cents:
-        value = self._database.scalar(
-            "SELECT COALESCE(sum(a.amount_cents), 0) FROM payment_applications a "
-            "JOIN payments pay ON pay.id = a.payment_id "
-            "JOIN leases l ON l.id = pay.lease_id JOIN units u ON u.id = l.unit_id "
-            "JOIN properties p ON p.id = u.property_id "
-            "WHERE p.code = ? AND a.applied_on >= ? AND a.applied_on <= ?",
-            (property_code, start, end),
-        )
-        return int(value or 0)
-
-    def _arrears(self, property_code: str) -> Cents:
-        value = self._database.scalar(
-            "SELECT COALESCE(sum(b.outstanding_cents), 0) FROM invoice_balances b "
-            "JOIN leases l ON l.id = b.lease_id "
-            "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
-            "WHERE p.code = ? AND b.status IN ('issued', 'part_paid')",
+    def _arrears(self, property_code: str, end: date) -> Cents:
+        rows = movements(
+            self._database,
+            "SELECT sum(b.outstanding_cents) FROM balances b "
+            "JOIN leases l ON l.id=b.lease_id JOIN units u ON u.id=l.unit_id "
+            "JOIN properties p ON p.id=u.property_id "
+            "WHERE p.code=? AND b.status IN ('issued','part_paid')",
             (property_code,),
+            through=end,
         )
-        return int(value or 0)
-
-    def _written_off(self, property_code: str, start: date, end: date) -> Cents:
-        """What was given up on this period, net of the write-offs reversed in it.
-
-        A written-off debt is not money the owner is waiting for, so the statement cannot
-        leave it in what is still uncollected while the arrears report for the same property
-        says zero.
-        """
-        value = self._database.scalar(
-            "SELECT COALESCE(sum(CASE WHEN w.reversed_on IS NULL "
-            "   OR substr(w.reversed_on, 1, 10) > ? THEN w.amount_cents ELSE 0 END), 0) "
-            "FROM write_offs w JOIN invoices i ON i.id = w.invoice_id "
-            "JOIN leases l ON l.id = i.lease_id JOIN units u ON u.id = l.unit_id "
-            "JOIN properties p ON p.id = u.property_id "
-            "WHERE p.code = ? AND substr(w.occurred_at, 1, 10) BETWEEN ? AND ?",
-            (end.isoformat(), property_code, start.isoformat(), end.isoformat()),
-        )
-        return int(value or 0)
-
-    def _credited(self, property_code: str, start: date, end: date) -> Cents:
-        """The credits raised against the invoices this period billed."""
-        value = self._database.scalar(
-            "SELECT COALESCE(-sum(a.amount_cents), 0) FROM invoice_adjustments a "
-            "JOIN invoices i ON i.id = a.invoice_id "
-            "JOIN leases l ON l.id = i.lease_id JOIN units u ON u.id = l.unit_id "
-            "JOIN properties p ON p.id = u.property_id "
-            "WHERE p.code = ? AND a.amount_cents < 0 AND i.status != 'void' "
-            "AND i.period_start >= ? AND i.period_start <= ?",
-            (property_code, start.isoformat(), end.isoformat()),
-        )
-        return int(value or 0)
+        return int(rows[0][0] or 0)
 
     def _distributed(self, property_code: str, start: date, end: date) -> Cents:
-        """What the live distributions inside this window paid out.
-
-        A distribution belongs to a statement whose window covers it entirely. Asking for a
-        quarter shows the three months it contains; asking for a window that only partly
-        covers a month does not claim that month's distribution, because the cash and the
-        payment are for different spans and pretending otherwise would overstate what left.
-        """
+        """Keep the full covered period and recognise later transfers on their own days."""
         value = self._database.scalar(
-            "SELECT COALESCE(sum(distributed_cents), 0) FROM owner_distributions "
-            "WHERE property_code = ? AND period_start >= ? AND period_end <= ? "
-            "AND reversed_on IS NULL",
-            (property_code, start.isoformat(), end.isoformat()),
+            """
+            SELECT sum(amount) FROM (
+                SELECT distributed_cents AS amount,
+                       CASE WHEN substr(created_at,1,10)>period_end
+                            THEN substr(created_at,1,10) ELSE period_start END AS first_day,
+                       max(substr(created_at,1,10),period_end) AS last_day
+                FROM owner_distributions WHERE property_code=?
+                UNION ALL
+                SELECT -distributed_cents,substr(reversed_on,1,10),substr(reversed_on,1,10)
+                FROM owner_distributions WHERE property_code=?
+            ) WHERE first_day>=? AND last_day<=?
+            """,
+            (property_code, property_code, start.isoformat(), end.isoformat()),
         )
         return int(value or 0)
 

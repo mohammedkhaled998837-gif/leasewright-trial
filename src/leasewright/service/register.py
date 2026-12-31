@@ -12,21 +12,21 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
-REGISTER_SQL = (
-    "SELECT substr(i.period_start, 1, 7) AS month, count(*) AS invoices, "
-    "COALESCE(sum(i.subtotal_cents), 0) AS subtotal, "
-    "COALESCE(sum(i.tax_cents), 0) AS tax, "
-    "COALESCE(sum(i.total_cents), 0) AS total, "
-    "COALESCE(sum(CASE WHEN b.status IN ('issued', 'part_paid') "
-    "THEN b.outstanding_cents ELSE 0 END), 0) AS outstanding "
-    "FROM invoices i LEFT JOIN invoice_balances b ON b.invoice_id = i.id "
-    "WHERE i.period_start >= ? AND i.period_start <= ? AND i.status != 'void' "
-    "AND (? IS NULL OR i.lease_id IN (SELECT l.id FROM leases l JOIN units u ON u.id = l.unit_id "
-    "JOIN properties p ON p.id = u.property_id WHERE p.code = ?)) "
-    "GROUP BY month ORDER BY month"
-)
+REGISTER_SQL = """
+SELECT substr(m.posting_day,1,7) AS month,sum(m.kind='invoice') AS invoices,
+       sum(m.amount_cents-m.tax_cents) AS subtotal,sum(m.tax_cents) AS tax,
+       sum(m.amount_cents) AS total,
+       sum(CASE WHEN m.kind='invoice' AND b.status IN ('issued','part_paid')
+                THEN b.outstanding_cents ELSE 0 END) AS outstanding
+FROM billings m LEFT JOIN balances b USING(invoice_id)
+JOIN leases l ON l.id=m.lease_id JOIN units u ON u.id=l.unit_id
+JOIN properties p ON p.id=u.property_id
+WHERE m.posting_day BETWEEN ? AND ? AND (? IS NULL OR p.code=?)
+GROUP BY month ORDER BY month
+"""
 
 
 @dataclass(frozen=True)
@@ -56,9 +56,12 @@ class RegisterService(AuditedComponent):
     def register(
         self, *, from_date: date, to_date: date, property_code: str | None = None
     ) -> list[RegisterRow]:
-        rows = self._database.query(
+        rows = movements(
+            self._database,
             REGISTER_SQL,
             (from_date.isoformat(), to_date.isoformat(), property_code, property_code),
+            through=to_date,
+            monthly=True,
         )
         return [
             RegisterRow(

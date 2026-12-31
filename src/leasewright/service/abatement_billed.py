@@ -11,13 +11,14 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 GRANTED_SQL = (
     "SELECT l.code AS lease_code, p.code AS property_code, "
     "count(ra.id) AS abatements, "
     "COALESCE((SELECT sum(il.amount_cents) FROM invoice_lines il "
-    "JOIN invoices i ON i.id = il.invoice_id "
+    "JOIN documents i ON i.id = il.invoice_id "
     "WHERE i.lease_id = l.id AND il.source = 'abatement' AND i.status != 'void' "
     "AND il.period_end >= ?), 0) AS credit_cents "
     "FROM leases l JOIN units u ON u.id = l.unit_id "
@@ -58,7 +59,9 @@ class AbatementBilledService(AuditedComponent):
         self, *, as_of: date, days: int = 365
     ) -> tuple[list[AbatementBilledRow], AbatementBilledTotal]:
         start = as_of - timedelta(days=days - 1)
-        found = self._database.query(GRANTED_SQL, (start.isoformat(), as_of.isoformat()))
+        found = movements(
+            self._database, GRANTED_SQL, (start.isoformat(), as_of.isoformat()), through=as_of
+        )
         rows = [
             AbatementBilledRow(
                 lease_code=str(row["lease_code"]),

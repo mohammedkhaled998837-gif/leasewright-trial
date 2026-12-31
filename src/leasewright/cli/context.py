@@ -87,7 +87,7 @@ def build_context(database_path: str, actor: str, json_mode: bool) -> AppContext
     try:
         apply_migrations(database)
         audit = AuditTrail(database)
-        install_guard(database, PeriodStore(database, audit))
+        install_guard(database, PeriodStore(database, audit), today=config.now_date())
         return AppContext(
             config=config,
             database=database,

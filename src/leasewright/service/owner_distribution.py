@@ -22,6 +22,7 @@ from leasewright.service.distribution_rules import (
     _refusal,
 )
 from leasewright.service.owner_statement import OwnerStatement, OwnerStatementService
+from leasewright.store.periods import PeriodStore
 from leasewright.wiring import AuditedComponent
 
 BASE_POINTS = 10_000
@@ -224,6 +225,9 @@ class OwnerDistributionService(AuditedComponent):
         if not cleaned:
             raise UnusableInput("reversing a distribution needs a reason", field="reason")
         with self._database.transaction():
+            PeriodStore(self._database, self._audit).assert_open(
+                date.fromisoformat(occurred_at[:10]), what="reversing an owner distribution"
+            )
             distribution = self.get(distribution_id)
             if distribution.is_reversed:
                 raise RuleViolation(

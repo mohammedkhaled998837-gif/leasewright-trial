@@ -11,12 +11,13 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 FLAG_SQL = (
     "SELECT i.number, l.code AS lease_code, cc.code AS charge_code, cc.taxable AS code_taxable, "
     "il.taxable AS line_taxable, il.amount_cents, il.period_start "
-    "FROM invoice_lines il JOIN invoices i ON i.id = il.invoice_id "
+    "FROM invoice_lines il JOIN documents i ON i.id = il.invoice_id "
     "JOIN leases l ON l.id = i.lease_id "
     "JOIN charge_codes cc ON cc.id = il.charge_code_id "
     "WHERE i.status != 'void' AND il.period_end <= ? "
@@ -57,7 +58,7 @@ class TaxFlagService(AuditedComponent):
     """One query over the lines and the codes they bill against."""
 
     def rows(self, *, as_of: date) -> tuple[list[TaxFlagRow], TaxFlagTotal]:
-        found = self._database.query(FLAG_SQL, (as_of.isoformat(),))
+        found = movements(self._database, FLAG_SQL, (as_of.isoformat(),), through=as_of)
         rows = [
             TaxFlagRow(
                 number=str(row["number"]),

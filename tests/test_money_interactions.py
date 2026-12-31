@@ -24,6 +24,7 @@ from leasewright.service.reports import ReportService
 from leasewright.service.tenant_ledger import TenantLedgerService
 from leasewright.store.billing import InvoiceStore
 from leasewright.store.payments import PaymentStore
+from test_statement_agreement import BILL, FEB, JAN, OWNER, TENANT, Book, check_supply
 
 SQL_MODULES = {"schema.py", "migration_sql.py"}
 
@@ -205,3 +206,222 @@ def test_every_money_report_reads_the_same_balance_view() -> None:
         if restates and "invoice_balances" not in text and path.name not in SQL_MODULES:
             offenders.append(str(path.relative_to(root)))
     assert offenders == []
+
+
+@pytest.fixture
+def clerk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Book:
+    return Book(tmp_path / "months.db", monkeypatch)
+
+
+def test_march_bills_and_april_corrections(clerk: Book) -> None:
+    clerk.day = "2026-03-01"
+    clerk.lease()
+    clerk.lease(50_000, 2)
+    first = clerk.bill()
+    second = clerk.bill(2)
+    march = "--from 2026-03-01 --to 2026-03-31"
+    april = "--from 2026-04-01 --to 2026-04-30"
+    clerk.day = "2026-04-01"
+    clerk.run(f"invoice credit-note {first} --amount-cents 20000 --reason correction")
+    clerk.run(f"invoice void {second}")
+    check_supply(clerk, march, 150_000)
+    check_supply(clerk, april, -70_000)
+    assert sorted(r["amount_cents"] for r in clerk.report("ledger", april)["rows"]) == [
+        -50_000,
+        -20_000,
+    ]
+    assert clerk.report("register", march)["totals"]["total_cents"] == 150_000
+    assert clerk.report("register", april)["totals"]["total_cents"] == -70_000
+    assert clerk.report(OWNER, april)["arrears_cents"] == 80_000
+    for lease, closing, owed in [(1, 100_000, 80_000), (2, 50_000, 0)]:
+        name = f"tenant-statement --lease L-{lease}"
+        assert clerk.report(name, march)["closing_balance_cents"] == closing
+        assert clerk.report(name, april)["opening_balance_cents"] == closing
+        assert clerk.report(name, april)["closing_balance_cents"] == owed
+
+
+def test_old_debt_keeps_its_age_and_only_the_increase_is_new(clerk: Book) -> None:
+    clerk.lease()
+    clerk.bill()
+    clerk.day = "2026-03-02"
+    clerk.run(f"invoice adjust {BILL} --amount-cents 10000 --reason increase")
+    rows = clerk.run("report aging")["rows"]
+    assert [(r["days_late"], r["outstanding_cents"]) for r in rows] == [(30, 100_000), (0, 10_000)]
+    assert clerk.run("report late-fees --percent-bp 1000")["fee_cents"] == 10_000
+    assert clerk.run("report arrears")["total_outstanding_cents"] == 110_000
+    detail = clerk.run("report tenant-ledger --lease L-1")["rows"]
+    assert [(r["days_late"], r["outstanding_cents"]) for r in detail] == [
+        (30, 100_000),
+        (0, 10_000),
+    ]
+    clerk.run("invoice late-fees --percent-bp 1000 --grace-days 0 --apply")
+    assert clerk.owed(clerk.day) == 120_000
+
+
+def test_unresolved_overdue_bill_survives_daily_runs(clerk: Book) -> None:
+    clerk.lease()
+    clerk.bill()
+    clerk.day = "2026-03-02"
+    for day in ("2026-03-02", "2026-03-03"):
+        clerk.day = day
+        clerk.run("admin doctor")
+        clerk.run("invoice late-fees --flat-cents 1500 --apply")
+        clerk.run("invoice late-fees --flat-cents 1500 --apply")
+        rows = clerk.run("report arrears")["rows"]
+        assert rows[0]["oldest_due"] == "2026-01-31"
+        assert rows[0]["outstanding_cents"] == (101_500 if day.endswith("02") else 103_000)
+    assert clerk.owed("2026-02-28") == 100_000
+
+
+def test_december_void_reissue_and_february_credit_across_years(clerk: Book) -> None:
+    clerk.day = "2025-12-05"
+    clerk.lease(16_000)
+    old = clerk.bill()
+    dec = "--from 2025-12-01 --to 2025-12-31"
+    clerk.day = "2026-01-06"
+    clerk.run("period close --month 2025-12")
+    clerk.run(f"invoice void {old}")
+    replacement = clerk.bill(day="2025-12-05")
+    assert replacement != old
+    assert clerk.report(TENANT, dec)["closing_balance_cents"] == 16_000
+    assert sorted(r["amount_cents"] for r in clerk.report(TENANT)["lines"]) == [-16_000, 16_000]
+    jan = clerk.bill()
+    clerk.day = "2026-02-10"
+    clerk.run(f"invoice credit-note {jan} --amount-cents 4100 --reason error")
+    assert clerk.report("register", dec)["totals"]["total_cents"] == 16_000
+    assert clerk.report("register")["totals"]["total_cents"] == 16_000
+    assert clerk.report("register", FEB)["totals"]["total_cents"] == -4100
+    assert clerk.report(TENANT, FEB)["closing_balance_cents"] == 27_900
+    for switch in ("--by-quarter", "--by-year"):
+        period = f"--from 2025-12-01 --to 2026-02-28 {switch}"
+        assert [r["billed_cents"] for r in clerk.report("lease-costs", period)] == [16_000, 11_900]
+    clerk.pay(1500, day="2026-01-20")
+    assert clerk.report("cash-receipts")["net_cents"] == 1500
+    assert clerk.report(TENANT, FEB)["opening_balance_cents"] == 30_500
+    assert clerk.owed(clerk.day) == 26_400
+    clerk.run("admin doctor")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "lease update L-1 --tax-rate-bp 2000",
+        "lease charge revise L-1 --charge-code CAM --amount-cents 13000 --on 2026-02-01",
+        "lease escalation add L-1 --effective 2026-02-01 --kind fixed_percent --percent-bp 3000",
+    ],
+)
+def test_a_later_term_cannot_reprice_the_invoice_or_credit(clerk: Book, change: str) -> None:
+    clerk.lease(89_000)
+    clerk.run(
+        "lease charge add L-1 --charge-code CAM --amount-cents 10000 "
+        "--frequency monthly --start 2026-01-01"
+    )
+    clerk.bill(rate=1000)
+    before = clerk.run(f"invoice show {BILL}")
+    assert before["invoice"]["total_cents"] == 100_000
+    clerk.day = "2026-02-05"
+    clerk.run(change)
+    assert clerk.run(f"invoice show {BILL}") == before
+    clerk.run(f"invoice credit-note {BILL} --amount-cents 10000 --reason tenth")
+    assert clerk.owed(clerk.day) == 90_000
+    tax = clerk.report("tax-summary", FEB)[0]
+    assert tax["taxable_cents"] == -1000 and tax["tax_cents"] == -100
+    assert clerk.report("tax-summary", JAN)[0]["total_cents"] == 100_000
+
+
+def test_closed_month_termination_reuses_original_line_prices(clerk: Book) -> None:
+    clerk.lease(310_000)
+    clerk.run(
+        "lease charge add L-1 --charge-code CAM --amount-cents 31000 "
+        "--frequency monthly --start 2026-01-01"
+    )
+    clerk.bill(rate=1000)
+    clerk.pay(344_100)
+    clerk.day = "2026-02-05"
+    clerk.run("period close --month 2026-01")
+    clerk.run("lease update L-1 --tax-rate-bp 2000")
+    clerk.run("lease charge revise L-1 --charge-code CAM --amount-cents 62000 --on 2026-01-06")
+    clerk.run(
+        "lease escalation add L-1 --effective 2026-01-07 --kind fixed_percent --percent-bp 3000"
+    )
+    clerk.run("lease terminate L-1 --on 2026-01-10 --reason moved")
+    assert clerk.run(f"invoice show {BILL}")["invoice"]["total_cents"] == 111_000
+    assert clerk.report(OWNER)["collected_cents"] == 344_100
+    assert clerk.report(OWNER, FEB)["collected_cents"] == -233_100
+    assert clerk.report("tax-summary", FEB)[0]["tax_cents"] == -2100
+    assert clerk.report(TENANT, FEB)["closing_balance_cents"] == -233_100
+    clerk.run("admin doctor")
+
+
+def test_rebill_keeps_old_tax_unless_explicitly_changed(clerk: Book) -> None:
+    clerk.lease(89_000)
+    clerk.run(
+        "lease charge add L-1 --charge-code CAM --amount-cents 10000 "
+        "--frequency monthly --start 2026-01-01"
+    )
+    clerk.bill(rate=1000)
+    clerk.day = "2026-02-10"
+    clerk.run("lease update L-1 --tax-rate-bp 2000")
+    clerk.run(f"invoice void {BILL}")
+    new = clerk.run("invoice generate --lease L-1 --day 2026-01-05")["invoice"]
+    assert (new["total_cents"], new["tax_cents"]) == (100_000, 1000)
+    assert clerk.report("register", FEB)["totals"]["total_cents"] == 0
+
+
+def test_charge_revision_preserves_nine_units_at_the_billed_price(clerk: Book) -> None:
+    clerk.lease(0)
+    clerk.run(
+        "lease charge add L-1 --charge-code CAM --amount-cents 100000 "
+        "--frequency monthly --start 2026-01-01"
+    )
+    clerk.bill()
+    clerk.day = "2026-02-10"
+    clerk.run("lease charge revise L-1 --charge-code CAM --amount-cents 130000 --on 2026-02-01")
+    clerk.run(f"invoice credit-note {BILL} --amount-cents 10000 --reason one-unit")
+    assert clerk.owed(clerk.day) == 90_000
+    assert clerk.run(f"invoice show {BILL}")["lines"][0]["amount_cents"] == 100_000
+    clerk.bill()
+    assert clerk.owed(clerk.day) == 220_000
+
+
+@pytest.mark.parametrize("credits", [(40, 40, 40), (3, 117)])
+def test_splitting_a_gross_credit_keeps_the_last_cent(
+    clerk: Book, credits: tuple[int, ...]
+) -> None:
+    clerk.lease(0)
+    clerk.run(
+        "lease charge add L-1 --charge-code CAM --amount-cents 100 "
+        "--frequency monthly --start 2026-01-01"
+    )
+    clerk.bill(rate=2000)
+    for amount in credits:
+        clerk.run(f"invoice credit-note {BILL} --amount-cents {amount} --reason partial")
+    taxes = clerk.report("tax-summary")[0]
+    assert (taxes["total_cents"], taxes["taxable_cents"], taxes["tax_cents"]) == (0, 0, 0)
+
+
+def test_closed_bill_true_ups_and_statements_stay_with_their_lease(clerk: Book) -> None:
+    for unit, charge in [(1, 10_000), (2, 5_000)]:
+        clerk.lease(0, unit)
+        clerk.run(
+            f"lease charge add L-{unit} --charge-code CAM --amount-cents {charge} "
+            "--frequency monthly --start 2026-01-01"
+        )
+        clerk.bill(unit)
+    clerk.day = "2026-02-05"
+    clerk.run("period close --month 2026-01")
+    clerk.run("cam create --property P1 --year 2026 --name Service --total-cents 24000")
+    clerk.run("cam allocate 1 --basis equal")
+    clerk.run("cam true-up 1 --apply")
+    assert len(clerk.run("cam true-ups --pool 1")) == 2
+    for unit, charge in [(1, 10_000), (2, 5_000)]:
+        target = f"L-{unit}"
+        history = clerk.run(f"cam true-ups --lease {target}")
+        assert [(r["lease_code"], r["amount_cents"]) for r in history] == [
+            (target, 12_000 - charge)
+        ]
+        january = clerk.run(f"dunning statement --lease {target} {JAN}")
+        february = clerk.run(f"dunning statement --lease {target} {FEB}")
+        assert january["closing_balance_cents"] == february["opening_balance_cents"] == charge
+        assert february["closing_balance_cents"] == 12_000
+    clerk.run("admin doctor")

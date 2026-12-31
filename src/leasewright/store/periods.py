@@ -22,8 +22,12 @@ from leasewright.wiring import AuditedComponent
 # Which column of which table carries the date a posting is dated. A table that
 # is not here has no business date of its own and is guarded by its store.
 DATED_COLUMNS: Mapping[str, tuple[str, ...]] = {
-    "invoices": ("period_start", "issue_date"),
-    "invoice_lines": ("period_start",),
+    "invoices": ("issue_date",),
+    "invoice_adjustments": ("posted_on",),
+    "released_applications": ("released_on",),
+    "write_offs": ("occurred_at",),
+    "payment_refunds": ("occurred_at",),
+    "owner_distributions": ("created_at",),
     "payments": ("received_on",),
     "payment_applications": ("applied_on",),
     "dunning_events": ("sent_on",),
@@ -36,7 +40,11 @@ MONTHS_IN_YEAR = 12
 
 TABLE_NOUNS: Mapping[str, str] = {
     "invoices": "an invoice",
-    "invoice_lines": "an invoice line",
+    "invoice_adjustments": "an adjustment",
+    "released_applications": "a payment release",
+    "write_offs": "a write-off",
+    "payment_refunds": "a refund",
+    "owner_distributions": "an owner distribution",
     "payments": "a payment",
     "payment_applications": "a payment application",
     "dunning_events": "a dunning event",
@@ -184,7 +192,7 @@ def _event(row: Any) -> PeriodEvent:
     )
 
 
-def install_guard(database: Database, periods: PeriodStore) -> None:
+def install_guard(database: Database, periods: PeriodStore, *, today: date | None = None) -> None:
     """Make every dated insert on ``database`` refuse a closed month.
 
     One hook on the insert path, so a money write cannot skip the rule by being
@@ -207,14 +215,17 @@ def install_guard(database: Database, periods: PeriodStore) -> None:
             raw = values[name] if isinstance(values, Mapping) else values[names.index(name)]
             if not isinstance(raw, str) or len(raw) < MONTH_LENGTH:
                 continue
-            day = _as_day(raw)
+            day = posting_date(raw)
             if day is not None:
-                periods.assert_open(day, what=TABLE_NOUNS.get(table, f"a {table} row"))
+                noun = TABLE_NOUNS[table]
+                periods.assert_open(day, what=noun)
+                if today and day > today and table != "abatement_windows":
+                    raise RuleViolation(f"{noun} dated {day} is in the future (today is {today})")
 
     database.set_write_guard(guard)
 
 
-def _as_day(raw: str) -> date | None:
+def posting_date(raw: str) -> date | None:
     try:
         return date.fromisoformat(raw[:10])
     except ValueError:

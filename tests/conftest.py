@@ -9,8 +9,11 @@ from typing import Any
 
 import pytest
 
+from desk_day import desk_now
 from leasewright.audit import AuditTrail
 from leasewright.calendar_math import ProrationBasis
+from leasewright.cli.context import AppContext
+from leasewright.config import AppConfig, system_today
 from leasewright.db.connection import Database
 from leasewright.db.migrations import apply_migrations
 from leasewright.models.enums import AllocationBasis, ChargeKind
@@ -28,6 +31,20 @@ from leasewright.store.units import UnitStore
 
 STAMP = "2026-01-01T09:00:00+02:00"
 ACTOR = "trial"
+
+
+@pytest.fixture(autouse=True)
+def _desk_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start the desk's clock on the suite's day; a config with its own ``today`` keeps it."""
+
+    def now_date(self: AppConfig) -> date:
+        return desk_now().date() if self.today is system_today else self.today()
+
+    def stamp(_self: AppContext) -> str:
+        return desk_now().replace(microsecond=0).isoformat()
+
+    monkeypatch.setattr(AppConfig, "now_date", now_date)
+    monkeypatch.setattr(AppContext, "stamp", stamp)
 
 
 @pytest.fixture

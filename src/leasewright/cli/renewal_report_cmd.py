@@ -109,7 +109,7 @@ def report_renewal_gaps(
     if lease_code is not None:
         gapped = [row for row in gapped if row.lease_code == lease_code]
     if by_property_flag:
-        totals = service.by_property(rows)
+        totals = service.by_property(gapped)
         if csv_path is not None:
             return write_sheet_answer(
                 app, csv_path, renewal_gaps_by_property_csv(totals), unit="properties"

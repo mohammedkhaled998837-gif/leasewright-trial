@@ -68,6 +68,12 @@ def render_invoice(record: Invoice) -> str:
     return key_values(
         [
             ("number", record.number),
+            *([("replaces", record.replaces)] if record.replaces else []),
+            *(
+                [("voided", record.voided_on or "day not recorded")]
+                if record.status.value == "void"
+                else []
+            ),
             ("lease", str(record.lease_id)),
             ("period", f"{record.period_start} to {record.period_end}"),
             ("status", record.status.value),

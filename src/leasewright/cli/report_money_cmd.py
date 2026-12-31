@@ -1,9 +1,4 @@
-"""Reports about money owed and money received.
-
-Split from the portfolio reports so neither file carries every report: this half
-answers what a tenant owes and what the bank shows, the other half answers what
-the portfolio is worth and what is coming.
-"""
+"""Cash receipts and unapplied balances."""
 
 from __future__ import annotations
 
@@ -399,15 +394,7 @@ def report_cash_receipts(  # noqa: PLR0911 - one return per output shape
         )
         return EXIT_ANSWERED, choose(
             app.json_mode,
-            [
-                {
-                    "method": item.method,
-                    "payments": item.payments,
-                    "received_cents": item.received_cents,
-                    "unapplied_cents": item.unapplied_cents,
-                }
-                for item in methods
-            ],
+            [asdict(item) for item in methods],
             body or "no cash arrived in this window",
         )
     if by_property:
@@ -456,7 +443,7 @@ def report_cash_receipts(  # noqa: PLR0911 - one return per output shape
         return write_sheet_answer(app, csv_path, text, unit="receipts")
     service = CashReceiptsService(app.database, app.audit)
     rows = service.receipts(**window, method=method, property_code=property_code)
-    refunds = service.refunds(**window)
+    refunds = service.refunds(**window, method=method, property_code=property_code)
     refunded_total = sum(int(row["amount_cents"]) for row in refunds)
     received_total = sum(row.amount_cents for row in rows)
     body = table(

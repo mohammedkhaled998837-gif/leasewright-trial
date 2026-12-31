@@ -118,6 +118,7 @@ def admin_doctor(app: AppContext) -> tuple[int, str]:
             "schema_version": version,
             "closed_periods": closed,
             "failed_checks": [check.name for check in report.failures],
+            "failure_details": [check.detail for check in report.failures],
             "healthy": healthy,
         },
         text,

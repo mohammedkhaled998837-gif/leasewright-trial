@@ -104,7 +104,6 @@ class PaymentStore(AuditedComponent):
     ) -> None:
         """Keep earlier applications against the bill and release only its overpayment."""
         invoices = InvoiceStore(self._database, self._audit)
-        periods = PeriodStore(self._database, self._audit)
         excess = invoices.applied(invoice_id) - total_cents
         if excess <= 0:
             return
@@ -115,8 +114,6 @@ class PaymentStore(AuditedComponent):
         )
         for row in rows:
             application = PaymentApplication.from_row(row)
-            periods.assert_open(application.applied_on, what=reason)
-            periods.assert_open(self.get(application.payment_id).received_on, what=reason)
             amount = min(excess, application.amount_cents)
             self.unapply(
                 application.id,
@@ -148,12 +145,17 @@ class PaymentStore(AuditedComponent):
         cleaned = (reason or "").strip()
         if not cleaned:
             raise UnusableInput("taking an application back needs a reason", field="reason")
-        row = self._database.query_one(
-            "SELECT * FROM payment_applications WHERE id = ?", (application_id,)
-        )
-        application = PaymentApplication.from_row(require_row(row, "application", application_id))
         with self._database.transaction():
+            row = self._database.query_one(
+                "SELECT * FROM payment_applications WHERE id = ?", (application_id,)
+            )
+            application = PaymentApplication.from_row(
+                require_row(row, "application", application_id)
+            )
             payment = self.get(application.payment_id)
+            PeriodStore(self._database, self._audit).assert_open(
+                date.fromisoformat(occurred_at[:10]), what="changing a payment"
+            )
             if payment.is_reversed:
                 raise RuleViolation(
                     f"payment {payment.id} is reversed; its applications are gone with it",
@@ -162,6 +164,7 @@ class PaymentStore(AuditedComponent):
             amount = application.amount_cents if amount_cents is None else amount_cents
             if not 0 < amount <= application.amount_cents:
                 raise RuleViolation("the amount must be within the applied payment")
+            self._release(application.id, amount, occurred_at)
             if amount == application.amount_cents:
                 self._database.execute(
                     "DELETE FROM payment_applications WHERE id = ?", (application_id,)
@@ -214,6 +217,15 @@ class PaymentStore(AuditedComponent):
             )
         return self.get(application.payment_id)
 
+    def _release(self, application_id: int, amount: int, occurred_at: str) -> None:
+        """Keep the matched portion and its original day before reducing the live match."""
+        self._database.execute(
+            "INSERT INTO released_applications (payment_id,invoice_id,amount_cents,applied_on,"
+            "released_on,recorded_at) SELECT payment_id,invoice_id,?,applied_on,?,recorded_at "
+            "FROM payment_applications WHERE id=?",
+            (amount, occurred_at[:10], application_id),
+        )
+
     def reverse(self, payment_id: int, *, actor: str, occurred_at: str, reason: str) -> Payment:
         """Take a payment back: a cheque bounced, or a transfer was returned.
 
@@ -226,11 +238,19 @@ class PaymentStore(AuditedComponent):
             raise UnusableInput("reversing a payment needs a reason", field="reason")
         with self._database.transaction():
             payment = self.get(payment_id)
+            PeriodStore(self._database, self._audit).assert_open(
+                date.fromisoformat(occurred_at[:10]), what="changing a payment"
+            )
             if payment.is_reversed:
                 raise RuleViolation(
                     f"payment {payment.id} is already reversed", payment_id=payment.id
                 )
-            touched = [item.invoice_id for item in self.applications(payment_id)]
+            if self.refunds(payment_id):
+                raise RuleViolation("a refunded payment cannot also be reversed")
+            matches = self.applications(payment_id)
+            for item in matches:
+                self._release(item.id, item.amount_cents, occurred_at)
+            touched = [item.invoice_id for item in matches]
             self._database.execute(
                 "DELETE FROM payment_applications WHERE payment_id = ?", (payment_id,)
             )
@@ -286,6 +306,9 @@ class PaymentStore(AuditedComponent):
             raise UnusableInput("a refund is a positive amount", field="amount_cents")
         with self._database.transaction():
             payment = self.get(payment_id)
+            PeriodStore(self._database, self._audit).assert_open(
+                date.fromisoformat(occurred_at[:10]), what="changing a payment"
+            )
             if payment.is_reversed:
                 raise RuleViolation(
                     f"payment {payment.id} was reversed; there is nothing to refund",
@@ -345,6 +368,9 @@ class PaymentStore(AuditedComponent):
         invoices = InvoiceStore(self._database, self._audit)
         with self._database.transaction():
             payment = self.get(payment_id)
+            PeriodStore(self._database, self._audit).assert_open(
+                applied_on, what="applying a payment"
+            )
             if payment.is_reversed:
                 raise RuleViolation(
                     f"payment {payment.id} is reversed and cannot be applied",
@@ -360,8 +386,8 @@ class PaymentStore(AuditedComponent):
                 outstanding = invoices.outstanding(invoice_id)
                 self._database.insert(
                     "INSERT INTO payment_applications (payment_id, invoice_id, amount_cents, "
-                    "applied_on) VALUES (?, ?, ?, ?)",
-                    (payment_id, invoice_id, amount, applied_on.isoformat()),
+                    "applied_on,recorded_at) VALUES (?, ?, ?, ?, ?)",
+                    (payment_id, invoice_id, amount, applied_on.isoformat(), occurred_at),
                 )
                 remaining = outstanding - amount
                 status = InvoiceStatus.PAID if remaining == 0 else InvoiceStatus.PART_PAID
@@ -380,6 +406,7 @@ class PaymentStore(AuditedComponent):
                 entity_id=payment_id,
                 occurred_at=occurred_at,
                 details={
+                    "applied_on": applied_on.isoformat(),
                     "applications": [
                         {"invoice_id": invoice_id, "amount_cents": amount}
                         for invoice_id, amount in plan.applications

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 BASIS_POINTS = 10_000
@@ -19,12 +20,12 @@ FEE_SQL = (
     "SELECT p.code AS property_code, COALESCE(sum(il.amount_cents), 0) AS billed, "
     "COALESCE(sum(CASE WHEN b.status NOT IN ('draft', 'void') THEN b.outstanding_cents END), 0) "
     "AS outstanding, count(DISTINCT i.id) AS invoices "
-    "FROM invoice_lines il JOIN invoices i ON i.id = il.invoice_id "
+    "FROM posting_lines il JOIN invoices i ON i.id = il.invoice_id "
     "JOIN charge_codes c ON c.id = il.charge_code_id "
-    "JOIN invoice_balances b ON b.invoice_id = i.id "
+    "JOIN balances b ON b.invoice_id = i.id "
     "JOIN leases l ON l.id = i.lease_id JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "WHERE c.kind = 'fee' AND i.period_start BETWEEN ? AND ? "
+    "WHERE c.kind = 'fee' AND il.posting_day BETWEEN ? AND ? "
     "AND (? IS NULL OR p.code = ?) "
     "GROUP BY p.code"
 )
@@ -75,8 +76,11 @@ class FeeYieldService(AuditedComponent):
     def rows(
         self, *, start: date, end: date, property_code: str | None = None
     ) -> tuple[list[FeeRow], FeeTotal]:
-        found = self._database.query(
-            FEE_SQL, (start.isoformat(), end.isoformat(), property_code, property_code)
+        found = movements(
+            self._database,
+            FEE_SQL,
+            (start.isoformat(), end.isoformat(), property_code, property_code),
+            through=end,
         )
         rows = [
             FeeRow(

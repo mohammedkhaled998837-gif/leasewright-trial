@@ -18,6 +18,7 @@ from leasewright.cli.options import (
 )
 from leasewright.cli.render import choose, key_values, money_column, section, table
 from leasewright.cli.report_cmd import write_sheet_answer
+from leasewright.errors import RuleViolation
 from leasewright.io.exports import payment_applications_csv, payments_csv
 from leasewright.models.enums import PaymentMethod
 from leasewright.store.payments import PaymentStore
@@ -152,6 +153,8 @@ def payment_apply(app: AppContext, payment_id: int, applied_on: datetime | None)
     """Apply a payment's remainder to open invoices, oldest first."""
 
     target = app.today if applied_on is None else applied_on.date()
+    if target > app.today:
+        raise RuleViolation(f"a payment application dated {target} is in the future")
     store = PaymentStore(app.database, app.audit)
     record = store.apply(
         payment_id, actor=app.require_actor(), occurred_at=app.stamp(), applied_on=target

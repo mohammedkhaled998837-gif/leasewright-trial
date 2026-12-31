@@ -14,12 +14,13 @@ from datetime import date
 
 from leasewright.errors import UnusableInput
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 OVERDUE_SQL = (
     "SELECT b.number, b.due_date, b.outstanding_cents, l.code AS lease_code, "
     "pt.legal_name AS tenant, p.code AS property_code "
-    "FROM invoice_balances b "
+    "FROM aged b "
     "JOIN leases l ON l.id = b.lease_id "
     "JOIN parties pt ON pt.id = l.party_id "
     "JOIN units u ON u.id = l.unit_id "
@@ -83,7 +84,7 @@ class LateFeeService(AuditedComponent):
     ) -> list[LateFeeRow]:
         if grace_days < 0:
             raise UnusableInput("a grace period must not be negative", field="grace_days")
-        rows = self._database.query(OVERDUE_SQL, (property_code, property_code))
+        rows = movements(self._database, OVERDUE_SQL, (property_code, property_code), through=as_of)
         found: list[LateFeeRow] = []
         for row in rows:
             due = date.fromisoformat(row["due_date"])

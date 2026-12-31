@@ -12,16 +12,18 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 BASIS_POINTS = 10_000
 
-WINDOW_SQL = (
-    "SELECT substr(w.occurred_at, 1, 7) AS period, w.amount_cents, w.reversed_on, "
-    "w.occurred_at FROM write_offs w "
-    "WHERE substr(w.occurred_at, 1, 10) BETWEEN ? AND ? "
-    "ORDER BY w.occurred_at, w.id"
-)
+WINDOW_SQL = """
+SELECT substr(day,1,7) AS period,
+       sum(CASE WHEN kind='write-off' THEN amount_cents ELSE 0 END) AS written,
+       sum(CASE WHEN kind='write-off reversed' THEN -amount_cents ELSE 0 END) AS recovered
+FROM through_day WHERE account='loss' AND day BETWEEN ? AND ?
+GROUP BY period ORDER BY period
+"""
 
 
 @dataclass(frozen=True)
@@ -57,20 +59,9 @@ class WriteOffRecoveryService(AuditedComponent):
     """One query over the write-offs, read month by month."""
 
     def rows(self, *, start: date, end: date) -> list[RecoveryRow]:
-        found = self._database.query(WINDOW_SQL, (start.isoformat(), end.isoformat()))
-        grouped: dict[str, list[int]] = {}
-        for row in found:
-            bucket = grouped.setdefault(str(row["period"]), [0, 0])
-            bucket[0] += int(row["amount_cents"])
-            if row["reversed_on"] is not None:
-                bucket[1] += int(row["amount_cents"])
+        found = movements(self._database, WINDOW_SQL, (start.isoformat(), end.isoformat()))
         return [
-            RecoveryRow(
-                period=period,
-                written_off_cents=counts[0],
-                recovered_cents=counts[1],
-            )
-            for period, counts in sorted(grouped.items())
+            RecoveryRow(row["period"], int(row["written"]), int(row["recovered"])) for row in found
         ]
 
     def total(self, rows: list[RecoveryRow]) -> RecoveryTotal:

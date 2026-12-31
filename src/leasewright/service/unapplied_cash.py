@@ -10,26 +10,28 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 
+from leasewright.db.connection import Database
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 UNAPPLIED_BY_PROPERTY_SQL = (
-    "SELECT p.code AS property_code, pay.received_on, pay.unapplied_cents "
-    "FROM payments pay "
+    "SELECT p.code AS property_code, pay.received_on, c.unapplied_cents "
+    "FROM payments pay JOIN cash c ON c.payment_id=pay.id "
     "JOIN leases l ON l.id = pay.lease_id "
     "JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "WHERE pay.unapplied_cents > 0 AND pay.reversed_on IS NULL "
+    "WHERE c.unapplied_cents > 0 "
     "ORDER BY pay.received_on, pay.id"
 )
 
 UNAPPLIED_SQL = (
     "SELECT pay.id, pay.received_on, pay.method, pay.reference, pay.amount_cents, "
-    "pay.unapplied_cents, l.code AS lease_code, pt.legal_name AS tenant "
-    "FROM payments pay "
+    "c.unapplied_cents, l.code AS lease_code, pt.legal_name AS tenant "
+    "FROM payments pay JOIN cash c ON c.payment_id=pay.id "
     "JOIN leases l ON l.id = pay.lease_id "
     "JOIN parties pt ON pt.id = l.party_id "
-    "WHERE pay.unapplied_cents > 0 AND pay.reversed_on IS NULL "
+    "WHERE c.unapplied_cents > 0 "
     "ORDER BY pay.received_on, pay.id"
 )
 
@@ -73,7 +75,7 @@ class UnappliedCashService(AuditedComponent):
     """One query; the age is measured from the day the cash arrived."""
 
     def unapplied(self, *, as_of: date, min_age_days: int = 0) -> list[UnappliedRow]:
-        rows = self._database.query(UNAPPLIED_SQL)
+        rows = movements(self._database, UNAPPLIED_SQL, through=as_of)
         return [
             UnappliedRow(
                 payment_id=int(row["id"]),
@@ -134,8 +136,8 @@ class PropertyUnapplied:
     oldest_days: int
 
 
-def _property_rows(database: object, as_of: date, min_age_days: int) -> list[PropertyUnapplied]:
-    rows = database.query(UNAPPLIED_BY_PROPERTY_SQL)  # type: ignore[attr-defined]
+def _property_rows(database: Database, as_of: date, min_age_days: int) -> list[PropertyUnapplied]:
+    rows = movements(database, UNAPPLIED_BY_PROPERTY_SQL, through=as_of)
     grouped: dict[str, list[tuple[int, int]]] = {}
     for row in rows:
         age = max((as_of - date.fromisoformat(row["received_on"])).days, 0)

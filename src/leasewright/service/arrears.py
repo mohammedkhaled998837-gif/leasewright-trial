@@ -11,14 +11,15 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.service.reports import AGING_BUCKETS, bucket_for
 from leasewright.wiring import AuditedComponent
 
 OPEN_SQL = (
     "SELECT l.code AS lease_code, pt.legal_name AS tenant, p.code AS property_code, "
-    "count(b.invoice_id) AS open_invoices, min(b.due_date) AS oldest_due, "
+    "count(DISTINCT b.invoice_id) AS open_invoices, min(b.due_date) AS oldest_due, "
     "sum(b.outstanding_cents) AS outstanding "
-    "FROM invoice_balances b "
+    "FROM aged b "
     "JOIN leases l ON l.id = b.lease_id "
     "JOIN parties pt ON pt.id = l.party_id "
     "JOIN units u ON u.id = l.unit_id "
@@ -31,7 +32,7 @@ OPEN_SQL = (
 BUCKET_SQL = (
     "SELECT l.code AS lease_code, pt.legal_name AS tenant, p.code AS property_code, "
     "b.due_date, b.outstanding_cents "
-    "FROM invoice_balances b "
+    "FROM aged b "
     "JOIN leases l ON l.id = b.lease_id "
     "JOIN parties pt ON pt.id = l.party_id "
     "JOIN units u ON u.id = l.unit_id "
@@ -44,7 +45,9 @@ BUCKET_SQL = (
 LAST_PAYMENT_SQL = (
     "SELECT l.code AS lease_code, max(pay.received_on) AS last_paid "
     "FROM payments pay JOIN leases l ON l.id = pay.lease_id "
-    "WHERE pay.reversed_on IS NULL GROUP BY l.code"
+    "WHERE pay.received_on <= (SELECT day FROM cutoff) "
+    "AND (pay.reversed_on IS NULL OR substr(pay.reversed_on,1,10)>(SELECT day FROM cutoff)) "
+    "GROUP BY l.code"
 )
 
 
@@ -69,10 +72,10 @@ class ArrearsService(AuditedComponent):
         """Every lease with money outstanding, oldest arrears first."""
         last_paid = {
             row["lease_code"]: date.fromisoformat(row["last_paid"])
-            for row in self._database.query(LAST_PAYMENT_SQL)
+            for row in movements(self._database, LAST_PAYMENT_SQL, through=as_of)
             if row["last_paid"]
         }
-        rows = self._database.query(OPEN_SQL, (property_code, property_code))
+        rows = movements(self._database, OPEN_SQL, (property_code, property_code), through=as_of)
         result = [
             ArrearsRow(
                 lease_code=row["lease_code"],
@@ -126,7 +129,9 @@ class ArrearsAgingService(AuditedComponent):
         position = {label: index for index, label in enumerate(labels)}
         grouped: dict[str, list[Cents]] = {}
         named: dict[str, tuple[str, str]] = {}
-        for row in self._database.query(BUCKET_SQL, (property_code, property_code)):
+        for row in movements(
+            self._database, BUCKET_SQL, (property_code, property_code), through=as_of
+        ):
             days_late = max((as_of - date.fromisoformat(row["due_date"])).days, 0)
             slot = position[bucket_for(days_late)]
             amounts = grouped.setdefault(row["lease_code"], [0] * len(labels))

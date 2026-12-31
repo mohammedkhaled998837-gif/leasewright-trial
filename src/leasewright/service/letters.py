@@ -16,6 +16,7 @@ from leasewright.domain.dunning import Ladder
 from leasewright.errors import RuleViolation
 from leasewright.metrics import LETTERS_SENT, Counters
 from leasewright.money import Cents, format_cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 
@@ -41,15 +42,18 @@ class LetterService(AuditedComponent):
             raise RuleViolation(
                 f"the ladder has no level {level}", level=level, top_level=ladder.top_level
             )
-        row = self._database.query_one(
+        rows = movements(
+            self._database,
             "SELECT b.number, b.due_date, b.total_cents, l.code AS lease_code, "
             "pt.legal_name AS tenant, b.outstanding_cents AS outstanding "
-            "FROM invoice_balances b JOIN leases l ON l.id = b.lease_id "
+            "FROM balances b JOIN leases l ON l.id = b.lease_id "
             "JOIN parties pt ON pt.id = l.party_id WHERE b.number = ?",
             (invoice_number,),
+            through=as_of,
         )
-        if row is None:
+        if not rows:
             raise RuleViolation(f"no invoice numbered {invoice_number}", number=invoice_number)
+        row = rows[0]
         outstanding = int(row["outstanding"])
         if outstanding <= 0:
             raise RuleViolation(

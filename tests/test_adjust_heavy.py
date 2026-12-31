@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 from click.testing import CliRunner
 
+from leasewright.cli.context import AppContext
 from test_cli import run_cli, seed
 
 
@@ -26,21 +28,25 @@ def test_a_large_correction_is_reported(tmp_path: Path) -> None:
     db_path = str(tmp_path / "roll.db")
     seed(runner, db_path)
     number = _issued_invoice(runner, db_path)
-    adjusted = run_cli(
-        runner,
-        db_path,
-        "invoice",
-        "adjust",
-        number,
-        "--amount-cents",
-        "-100000",
-        "--reason",
-        "meter reading wrong",
-    )
+    with patch.object(AppContext, "stamp", return_value="2026-06-02T10:00:00+02:00"):
+        adjusted = run_cli(
+            runner,
+            db_path,
+            "invoice",
+            "adjust",
+            number,
+            "--amount-cents",
+            "-100000",
+            "--reason",
+            "meter reading wrong",
+        )
     assert adjusted.exit_code == 0, adjusted.output
     result = run_cli(runner, db_path, "--json", "report", "adjust-heavy", "--as-of", "2026-06-01")
     assert result.exit_code == 0, result.output
-    payload = json.loads(result.output)
+    assert json.loads(result.output)["total"]["invoices"] == 0
+    posted = run_cli(runner, db_path, "--json", "report", "adjust-heavy", "--as-of", "2026-06-02")
+    assert posted.exit_code == 0
+    payload = json.loads(posted.output)
     assert payload["total"]["heavy"] == 1
     assert payload["invoices"][0]["share_bp"] >= 2000
 
@@ -51,19 +57,23 @@ def test_a_small_correction_is_not_reported_as_heavy(tmp_path: Path) -> None:
     db_path = str(tmp_path / "roll.db")
     seed(runner, db_path)
     number = _issued_invoice(runner, db_path)
-    adjusted = run_cli(
-        runner,
-        db_path,
-        "invoice",
-        "adjust",
-        number,
-        "--amount-cents",
-        "-1000",
-        "--reason",
-        "rounding",
-    )
+    with patch.object(AppContext, "stamp", return_value="2026-06-02T10:00:00+02:00"):
+        adjusted = run_cli(
+            runner,
+            db_path,
+            "invoice",
+            "adjust",
+            number,
+            "--amount-cents",
+            "-1000",
+            "--reason",
+            "rounding",
+        )
     assert adjusted.exit_code == 0, adjusted.output
     result = run_cli(runner, db_path, "--json", "report", "adjust-heavy", "--as-of", "2026-06-01")
-    payload = json.loads(result.output)
+    assert json.loads(result.output)["total"]["invoices"] == 0
+    posted = run_cli(runner, db_path, "--json", "report", "adjust-heavy", "--as-of", "2026-06-02")
+    assert posted.exit_code == 0
+    payload = json.loads(posted.output)
     assert payload["total"]["invoices"] == 1
     assert payload["total"]["heavy"] == 0

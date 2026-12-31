@@ -98,12 +98,14 @@ def test_a_reversed_payment_leaves_the_cash_reports(
     PaymentStore(database, audit).reverse(
         payment_id, actor=ACTOR, occurred_at=STAMP, reason="cheque bounced"
     )
-    assert (
-        CashReceiptsService(database, audit).receipts(
-            period_start=date(2026, 1, 1), period_end=date(2026, 1, 31)
-        )
-        == []
+    rows = CashReceiptsService(database, audit).receipts(
+        period_start=date(2026, 1, 1), period_end=date(2026, 1, 31)
     )
+    assert [(row.received_on, row.amount_cents) for row in rows] == [
+        (date.fromisoformat(STAMP[:10]), -300_000),
+        (date(2026, 1, 20), 300_000),
+    ]
+    assert sum(row.amount_cents for row in rows) == 0
     assert UnappliedCashService(database, audit).unapplied(as_of=date(2026, 2, 1)) == []
 
 

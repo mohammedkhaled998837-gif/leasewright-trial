@@ -39,6 +39,7 @@ from leasewright.db.migration_sql import (
     WRITE_OFFS,
     WRITE_OFFS_VIEW,
 )
+from leasewright.db.posting_dates import POSTING_DATES
 from leasewright.db.schema import SCHEMA_V1
 from leasewright.errors import EnvironmentProblem
 
@@ -179,6 +180,7 @@ MIGRATIONS: tuple[Migration, ...] = (
         name="tax rate on a lease",
         statements=LEASE_TAX_RATE,
     ),
+    Migration(version=24, name="dated corrections and replacement bills", statements=POSTING_DATES),
 )
 
 
@@ -239,17 +241,30 @@ def apply_migrations(database: Database) -> int:
                     current=migration.checksum,
                 )
             continue
-        with database.transaction():
-            for statement in migration.statements:
-                database.execute(statement)
-            database.insert(
-                "INSERT INTO schema_migrations (version, name, checksum, applied_at) "
-                "VALUES (?, ?, ?, ?)",
-                (
-                    migration.version,
-                    migration.name,
-                    migration.checksum,
-                    datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                ),
-            )
+        rebuild = migration.statements is POSTING_DATES
+        # SQLite requires foreign keys off outside the transaction when replacing
+        # a referenced table. Validate every child before the replacement commits.
+        if rebuild:
+            if database.in_transaction:
+                raise EnvironmentProblem("the invoice migration needs its own transaction")
+            database.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with database.transaction():
+                for statement in migration.statements:
+                    database.execute(statement)
+                database.insert(
+                    "INSERT INTO schema_migrations (version, name, checksum, applied_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (
+                        migration.version,
+                        migration.name,
+                        migration.checksum,
+                        datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    ),
+                )
+                if rebuild and database.query("PRAGMA foreign_key_check"):
+                    raise EnvironmentProblem("invoice migration would orphan records")
+        finally:
+            if rebuild:
+                database.execute("PRAGMA foreign_keys = ON")
     return current_version(database)

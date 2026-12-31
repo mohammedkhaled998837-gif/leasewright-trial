@@ -7,6 +7,7 @@ invoice status is always derived from the applications actually recorded.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 
 from leasewright.domain.adjustments import Adjustment, check_adjustment
@@ -17,9 +18,10 @@ from leasewright.errors import Conflict, RuleViolation
 from leasewright.metrics import INVOICES_GENERATED, Counters
 from leasewright.models.enums import InvoiceStatus
 from leasewright.models.money_docs import Invoice
+from leasewright.service.movements import movements
 from leasewright.store.invoice_records import InvoiceRecords
 from leasewright.store.leases import LeaseStore
-from leasewright.store.periods import PeriodStore
+from leasewright.store.periods import PeriodStore, posting_date
 
 # The subtraction lives in the invoice_balances view, so this reads the rule rather
 # than restating it; a report that needs the same number joins the same view.
@@ -34,7 +36,7 @@ class InvoiceStore(InvoiceRecords):
     def billed_past_termination(self, lease_id: int, last: date) -> list[Invoice]:
         """Only monthly lease bills, excluding voids and any already corrected."""
         rows = self._database.query(
-            "SELECT i.* FROM invoices i WHERE i.lease_id = ? AND i.period_end > ? "
+            "SELECT i.* FROM dated_invoices i WHERE i.lease_id = ? AND i.period_end > ? "
             "AND i.status != ? "
             "AND EXISTS (SELECT 1 FROM invoice_lines l WHERE l.invoice_id = i.id "
             "AND l.source IN (?, ?)) "
@@ -48,7 +50,7 @@ class InvoiceStore(InvoiceRecords):
         """A full month billed before termination also covers its shortened period."""
         row = self._database.query_one(
             "SELECT number FROM invoices WHERE lease_id = ? AND period_start = ? "
-            "AND period_end >= ?",
+            "AND period_end >= ? AND status != 'void'",
             (draft.lease_id, draft.period.start.isoformat(), draft.period.end.isoformat()),
         )
         return None if row is None else str(row["number"])
@@ -64,6 +66,18 @@ class InvoiceStore(InvoiceRecords):
                     lease_id=draft.lease_id,
                     period_start=draft.period.start.isoformat(),
                 )
+            prior = self._database.query_one(
+                "SELECT number FROM invoices WHERE lease_id=? AND period_start=? "
+                "AND period_end>=? AND status='void' ORDER BY id DESC LIMIT 1",
+                (draft.lease_id, draft.period.start.isoformat(), draft.period.end.isoformat()),
+            )
+            replaces = prior["number"] if prior else None
+            if prior:
+                draft = replace(
+                    draft, number=f"{replaces}-R", issue_date=date.fromisoformat(occurred_at[:10])
+                )
+            posting_day = draft.issue_date if prior else draft.period.start
+            PeriodStore(self._database, self._audit).assert_open(posting_day, what="billing lease")
             invoice_id = self._database.insert(
                 "INSERT INTO invoices (number, lease_id, period_start, period_end, issue_date, "
                 "due_date, status, subtotal_cents, tax_cents, total_cents, created_at, updated_at) "
@@ -83,10 +97,15 @@ class InvoiceStore(InvoiceRecords):
                     occurred_at,
                 ),
             )
+            self._database.insert(
+                "INSERT INTO invoice_dates (invoice_id,replaces) VALUES (?,?)",
+                (invoice_id, replaces),
+            )
             self._database.executemany(
                 "INSERT INTO invoice_lines (invoice_id, charge_code_id, description, "
-                "period_start, period_end, amount_cents, taxable, source) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "period_start, period_end, amount_cents, taxable, source, "
+                "monthly_cents, fixed_charge) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
                         invoice_id,
@@ -97,6 +116,8 @@ class InvoiceStore(InvoiceRecords):
                         line.amount_cents,
                         int(line.taxable),
                         line.source,
+                        line.monthly_cents,
+                        int(line.fixed_charge),
                     )
                     for line in draft.lines
                 ],
@@ -109,6 +130,7 @@ class InvoiceStore(InvoiceRecords):
                 occurred_at=occurred_at,
                 details={
                     "number": draft.number,
+                    "replaces": replaces,
                     "lease_id": draft.lease_id,
                     "total_cents": draft.total_cents,
                     "lines": len(draft.lines),
@@ -125,9 +147,14 @@ class InvoiceStore(InvoiceRecords):
         target = InvoiceStatus.coerce(status, field="status")
         with self._database.transaction():
             invoice = self.get(invoice_id)
-            self._assert_period_open(
-                invoice, what=f"moving invoice {invoice.number} to {target.value}"
-            )
+            day = posting_date(occurred_at)
+            periods = PeriodStore(self._database, self._audit)
+            if day:
+                periods.assert_open(day, what=f"moving invoice {invoice.number} to {target.value}")
+            if target is InvoiceStatus.ISSUED:
+                periods.assert_open(invoice.issue_date, what=f"issuing {invoice.number}")
+            if target == invoice.status:
+                return invoice
             if invoice.status is InvoiceStatus.VOID and target is not InvoiceStatus.VOID:
                 raise RuleViolation(
                     f"invoice {invoice.number} is void and cannot be reopened",
@@ -139,7 +166,9 @@ class InvoiceStore(InvoiceRecords):
                     number=invoice.number,
                     applied_cents=self.applied(invoice_id),
                 )
-            if target is InvoiceStatus.VOID and self.write_offs(invoice_id):
+            if target is InvoiceStatus.VOID and any(
+                w["reversed_on"] is None for w in self.write_offs(invoice_id)
+            ):
                 # A bill that was written off is a bill somebody decided not to collect, not a
                 # bill to erase. Reversing the write-off comes first, and the refusal has to
                 # say that rather than blame payments that were never made.
@@ -151,6 +180,18 @@ class InvoiceStore(InvoiceRecords):
             self._database.execute(
                 "UPDATE invoices SET status = ?, updated_at = ? WHERE id = ?",
                 (target.value, occurred_at, invoice_id),
+            )
+            self._database.execute(
+                "UPDATE invoice_dates SET "
+                "issued_on=CASE WHEN ?='issued' THEN ? ELSE issued_on END, "
+                "voided_on=CASE WHEN ?='void' THEN ? ELSE voided_on END WHERE invoice_id = ?",
+                (
+                    target.value,
+                    day.isoformat() if day else None,
+                    target.value,
+                    day.isoformat() if day else None,
+                    invoice_id,
+                ),
             )
             self._audit.record(
                 actor=actor,
@@ -173,6 +214,7 @@ class InvoiceStore(InvoiceRecords):
         source: str | None = None,
         tax_cents: int | None = None,
         taxable_cents: int | None = None,
+        posted_on: date | None = None,
     ) -> Invoice:
         """Apply a credit or correction to an invoice's total, with its reason.
 
@@ -185,7 +227,11 @@ class InvoiceStore(InvoiceRecords):
         """
         with self._database.transaction():
             invoice = self.get(invoice_id)
-            self._assert_period_open(invoice, what=f"an adjustment to invoice {invoice.number}")
+            day = posted_on or posting_date(occurred_at)
+            if day:
+                PeriodStore(self._database, self._audit).assert_open(
+                    day, what=f"an adjustment to invoice {invoice.number}"
+                )
             if invoice.status is InvoiceStatus.VOID:
                 raise RuleViolation(
                     f"invoice {invoice.number} is void and cannot be adjusted",
@@ -202,7 +248,7 @@ class InvoiceStore(InvoiceRecords):
             moved_base = split.taxable_cents if taxable_cents is None else taxable_cents
             self._database.insert(
                 "INSERT INTO invoice_adjustments (invoice_id, amount_cents, reason, source, "
-                "taxable_cents, tax_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "taxable_cents, tax_cents, created_at, posted_on) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     invoice_id,
                     amount_cents,
@@ -211,10 +257,12 @@ class InvoiceStore(InvoiceRecords):
                     moved_base,
                     moved_tax,
                     occurred_at,
+                    day.isoformat() if day else None,
                 ),
             )
             self._database.execute(
-                "UPDATE invoices SET total_cents = total_cents + ?, updated_at = ? WHERE id = ?",
+                "UPDATE invoices SET total_cents = total_cents + ?, updated_at = ?, "
+                "status=CASE WHEN status='paid' THEN 'part_paid' ELSE status END WHERE id = ?",
                 (amount_cents, occurred_at, invoice_id),
             )
             self._audit.record(
@@ -242,8 +290,10 @@ class InvoiceStore(InvoiceRecords):
             "WHERE invoice_id = ? AND taxable = 1",
             (invoice.id,),
         )
-        credited = self._database.scalar(
-            "SELECT COALESCE(sum(tax_cents), 0) FROM invoice_adjustments WHERE invoice_id = ?",
+        credited = self._database.query_one(
+            "SELECT sum(tax_cents),sum(taxable_cents),"
+            "sum(CASE WHEN source IS NULL THEN -amount_cents ELSE 0 END) "
+            "FROM invoice_adjustments WHERE invoice_id = ? AND amount_cents<0",
             (invoice.id,),
         )
         return credit_split(
@@ -251,7 +301,9 @@ class InvoiceStore(InvoiceRecords):
             subtotal_cents=invoice.subtotal_cents,
             taxable_base_cents=int(base or 0),
             invoice_tax_cents=invoice.tax_cents,
-            already_credited_tax_cents=int(credited or 0),
+            already_credited_tax_cents=int(credited[0] or 0) if credited else 0,
+            already_credited_base_cents=int(credited[1] or 0) if credited else 0,
+            prior_gross_cents=int(credited[2] or 0) if credited else 0,
         )
 
     def assess_late_fees(
@@ -274,11 +326,19 @@ class InvoiceStore(InvoiceRecords):
         tenant twice for the same day.
         """
         assessed: list[tuple[Invoice, int]] = []
-        for open_invoice in self.open_invoices():
-            invoice = self.get(open_invoice.invoice_id)
+        overdue = movements(
+            self._database,
+            "SELECT invoice_id,sum(outstanding_cents) AS overdue FROM aged "
+            "WHERE status IN ('issued','part_paid') AND julianday(?) - julianday(due_date)>? "
+            "GROUP BY invoice_id ORDER BY min(due_date),number",
+            (today.isoformat(), policy.grace_days),
+            through=today,
+        )
+        for row in overdue:
+            invoice = self.get(int(row["invoice_id"]))
             if self._already_fined_today(invoice.id, today):
                 continue
-            fee = assess_late_fee(invoice, open_invoice.outstanding_cents, today, policy)
+            fee = assess_late_fee(invoice, int(row["overdue"]), today, policy)
             if fee <= 0:
                 continue
             if apply:
@@ -286,19 +346,13 @@ class InvoiceStore(InvoiceRecords):
                     invoice.id,
                     amount_cents=fee,
                     reason=_late_fee_reason(today),
+                    posted_on=today,
+                    source="late_fee",
                     actor=actor,
                     occurred_at=occurred_at,
                 )
             assessed.append((invoice, fee))
         return assessed
-
-    def _assert_period_open(self, invoice: Invoice, *, what: str) -> None:
-        """Refuse a change to an invoice whose month is closed.
-
-        An adjustment carries no date of its own, so its date is the period the
-        invoice bills: posting into a closed month is exactly what a close forbids.
-        """
-        PeriodStore(self._database, self._audit).assert_open(invoice.period_start, what=what)
 
     def _already_fined_today(self, invoice_id: int, today: date) -> bool:
         """Whether this invoice already carries a late fee dated ``today``."""
@@ -325,7 +379,10 @@ class InvoiceStore(InvoiceRecords):
         """
         with self._database.transaction():
             invoice = self.get(invoice_id)
-            self._assert_period_open(invoice, what=f"a write-off on invoice {invoice.number}")
+            PeriodStore(self._database, self._audit).assert_open(
+                date.fromisoformat(occurred_at[:10]),
+                what=f"a write-off on invoice {invoice.number}",
+            )
             if invoice.status is InvoiceStatus.VOID:
                 raise RuleViolation(
                     f"invoice {invoice.number} is void and cannot be written off",
@@ -389,7 +446,10 @@ class InvoiceStore(InvoiceRecords):
         """
         with self._database.transaction():
             invoice = self.get(invoice_id)
-            self._assert_period_open(invoice, what=f"a write-off reversal on {invoice.number}")
+            PeriodStore(self._database, self._audit).assert_open(
+                date.fromisoformat(occurred_at[:10]),
+                what=f"a write-off reversal on {invoice.number}",
+            )
             live = self._database.query(
                 "SELECT id FROM write_offs WHERE invoice_id = ? AND reversed_on IS NULL",
                 (invoice_id,),

@@ -6,9 +6,11 @@ import csv
 import io
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 from click.testing import CliRunner
 
+from leasewright.cli.context import AppContext
 from test_cli import run_cli, seed
 
 
@@ -608,16 +610,17 @@ def test_an_application_put_against_the_wrong_invoice_is_taken_back(tmp_path: Pa
     run_cli(runner, db_path, "payment", "apply", str(payment_id))
     listed = run_cli(runner, db_path, "--json", "payment", "applications", str(payment_id))
     application_id = json.loads(listed.output)["applications"][0]["id"]
-    undone = run_cli(
-        runner,
-        db_path,
-        "--json",
-        "payment",
-        "unapply",
-        str(application_id),
-        "--reason",
-        "matched to the wrong period",
-    )
+    with patch.object(AppContext, "stamp", return_value="2026-04-16T10:00:00+02:00"):
+        undone = run_cli(
+            runner,
+            db_path,
+            "--json",
+            "payment",
+            "unapply",
+            str(application_id),
+            "--reason",
+            "matched to the wrong period",
+        )
     assert undone.exit_code == 0, undone.output
     record = json.loads(undone.output)
     assert record["unapplied_cents"] == 300000
@@ -630,7 +633,9 @@ def test_an_application_put_against_the_wrong_invoice_is_taken_back(tmp_path: Pa
         "--as-of",
         "2026-04-15",
     )
-    assert json.loads(after.output)["rows"][0]["outstanding_cents"] == 300000
+    assert json.loads(after.output)["rows"] == []
+    current = run_cli(runner, db_path, "--json", "report", "arrears", "--as-of", "2026-04-16")
+    assert json.loads(current.output)["rows"][0]["outstanding_cents"] == 300000
 
 
 def test_the_ledger_is_stated_per_property_too(tmp_path: Path) -> None:

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 BALANCE_SQL = (
@@ -18,9 +19,9 @@ BALANCE_SQL = (
     "i.total_cents, l.code AS lease_code, "
     "COALESCE((SELECT sum(il.amount_cents) FROM invoice_lines il "
     "WHERE il.invoice_id = i.id), 0) AS lines_cents, "
-    "COALESCE((SELECT sum(ia.amount_cents) FROM invoice_adjustments ia "
+    "COALESCE((SELECT sum(ia.amount_cents) FROM adjustments ia "
     "WHERE ia.invoice_id = i.id), 0) AS adjustments_cents "
-    "FROM invoices i JOIN leases l ON l.id = i.lease_id "
+    "FROM documents i JOIN leases l ON l.id = i.lease_id "
     "WHERE i.status != 'void' AND i.issue_date <= ? "
     "ORDER BY i.issue_date DESC, i.number"
 )
@@ -68,7 +69,7 @@ class InvoiceBalanceService(AuditedComponent):
     """One query over the bills and the lines they carry."""
 
     def rows(self, *, as_of: date) -> tuple[list[InvoiceBalanceRow], InvoiceBalanceTotal]:
-        found = self._database.query(BALANCE_SQL, (as_of.isoformat(),))
+        found = movements(self._database, BALANCE_SQL, (as_of.isoformat(),), through=as_of)
         rows = [
             InvoiceBalanceRow(
                 number=str(row["number"]),

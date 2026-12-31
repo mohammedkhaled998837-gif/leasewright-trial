@@ -11,13 +11,14 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 MISSING_TAX_SQL = (
     "SELECT i.number, l.code AS lease_code, i.period_start, i.tax_cents, "
     "COALESCE((SELECT sum(il.amount_cents) FROM invoice_lines il "
     "WHERE il.invoice_id = i.id AND il.taxable = 1), 0) AS taxable_cents "
-    "FROM invoices i JOIN leases l ON l.id = i.lease_id "
+    "FROM documents i JOIN leases l ON l.id = i.lease_id "
     "WHERE i.status != 'void' AND i.tax_cents = 0 AND i.period_end <= ? "
     "AND EXISTS (SELECT 1 FROM invoice_lines il WHERE il.invoice_id = i.id AND il.taxable = 1) "
     "ORDER BY i.period_start DESC, i.number"
@@ -48,7 +49,7 @@ class MissingTaxService(AuditedComponent):
     """One query over the bills whose tax is zero while their lines are taxable."""
 
     def rows(self, *, as_of: date) -> tuple[list[MissingTaxRow], MissingTaxTotal]:
-        found = self._database.query(MISSING_TAX_SQL, (as_of.isoformat(),))
+        found = movements(self._database, MISSING_TAX_SQL, (as_of.isoformat(),), through=as_of)
         rows = [
             MissingTaxRow(
                 number=str(row["number"]),

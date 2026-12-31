@@ -18,6 +18,7 @@ from leasewright.db.migrations import (
     current_version,
 )
 from leasewright.errors import EnvironmentProblem
+from test_statement_agreement import BILL, FEB, OWNER, Book
 
 EXPECTED_TABLES = {
     "properties",
@@ -212,3 +213,62 @@ def test_deleting_a_lease_cascades_to_its_escalations(database: Database) -> Non
     )
     database.execute("DELETE FROM leases WHERE id = 1")
     assert database.scalar("SELECT count(*) FROM lease_escalations") == 0
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_upgrade_recovers_void_and_deleted_match_only_from_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, known: bool
+) -> None:
+    with monkeypatch.context() as old:
+        old.setattr(migrations, "MIGRATIONS", MIGRATIONS[:23])
+        book = Book(tmp_path / "legacy.db", monkeypatch)
+        book.lease()
+    with Database.open(book.path) as db:
+        assert current_version(db) == 23
+        db.execute("""
+            INSERT INTO invoices VALUES(1,'L-1/2026-01',1,'2026-01-01','2026-01-31',
+                '2026-01-01','2026-01-31','void',100000,0,100000,
+                '2026-01-05','2026-05-01')
+            """)
+        db.execute("""
+            INSERT INTO invoice_lines VALUES(1,1,1,'Rent','2026-01-01','2026-01-31',
+                100000,0,'rent')
+            """)
+        db.execute("""
+            INSERT INTO payments VALUES(1,1,'2026-01-20',40000,0,'cash',NULL,
+                '2026-01-20','2026-02-05','bounced')
+            """)
+        db.executemany(
+            "INSERT INTO audit_log (occurred_at,actor,action,entity,entity_id,details) "
+            "VALUES (?,'office',?,?,'1',?)",
+            [
+                ("2026-01-05", "invoice.issued", "invoice", "{}"),
+                (
+                    "2026-01-20",
+                    "payment.apply",
+                    "payment",
+                    '{"applications":[{"invoice_id":1,"amount_cents":40000}]}',
+                ),
+            ],
+        )
+        if known:
+            db.execute(
+                "INSERT INTO audit_log (occurred_at,actor,action,entity,entity_id) "
+                "VALUES ('2026-02-10','office','invoice.void','invoice','1')"
+            )
+    book.day = "2026-06-01"
+    assert book.report(OWNER)["arrears_cents"] == 60_000
+    assert book.report(OWNER, FEB)["collected_cents"] == -40_000
+    assert book.owed("2026-02-05") == 100_000
+    invoice = book.run(f"invoice show {BILL}")["invoice"]
+    if known:
+        assert invoice["voided_on"] == "2026-02-10"
+        assert book.owed("2026-02-10") == 0
+        book.run("admin doctor")
+    else:
+        assert invoice["voided_on"] is None
+        book.run("admin doctor", refuse="day not recorded")
+    with Database.open(book.path) as db:
+        assert db.query("PRAGMA foreign_key_check") == []
+        assert db.scalar("SELECT count(*) FROM invoice_lines") == 1
+        assert db.scalar("SELECT count(*) FROM released_applications") == 1

@@ -12,14 +12,15 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 HOLDOVER_SQL = (
     "SELECT l.code AS lease_code, pt.legal_name AS tenant, p.code AS property_code, "
     "u.code AS unit_code, l.end_date, l.status, l.notice_days, l.base_rent_cents, "
-    "(SELECT count(*) FROM invoice_balances b WHERE b.lease_id = l.id "
+    "(SELECT count(*) FROM balances b WHERE b.lease_id = l.id "
     "AND b.status IN ('issued', 'part_paid') AND b.outstanding_cents > 0) AS open_invoices, "
-    "(SELECT COALESCE(SUM(b.outstanding_cents), 0) FROM invoice_balances b "
+    "(SELECT COALESCE(SUM(b.outstanding_cents), 0) FROM balances b "
     "WHERE b.lease_id = l.id AND b.status IN ('issued', 'part_paid') "
     "AND b.outstanding_cents > 0) AS outstanding_cents "
     "FROM leases l "
@@ -79,7 +80,12 @@ class HoldoverService(AuditedComponent):
     def holdover(
         self, *, as_of: date, property_code: str | None = None, min_days: int = 1
     ) -> list[HoldoverRow]:
-        rows = self._database.query(HOLDOVER_SQL, (as_of.isoformat(), property_code, property_code))
+        rows = movements(
+            self._database,
+            HOLDOVER_SQL,
+            (as_of.isoformat(), property_code, property_code),
+            through=as_of,
+        )
         return [
             HoldoverRow(
                 lease_code=row["lease_code"],

@@ -18,16 +18,19 @@ from leasewright.money import Cents
 from leasewright.store.base import paginate, require_row
 from leasewright.wiring import AuditedComponent
 
-OUTSTANDING_SQL = "SELECT outstanding_cents FROM invoice_balances WHERE invoice_id = ?"
+OUTSTANDING_SQL = (
+    "SELECT CASE WHEN status='void' THEN 0 ELSE outstanding_cents END "
+    "FROM invoice_balances WHERE invoice_id = ?"
+)
 
 
 class InvoiceRecords(AuditedComponent):
     def get(self, invoice_id: int) -> Invoice:
-        row = self._database.query_one("SELECT * FROM invoices WHERE id = ?", (invoice_id,))
+        row = self._database.query_one("SELECT * FROM dated_invoices WHERE id = ?", (invoice_id,))
         return Invoice.from_row(require_row(row, "invoice", invoice_id))
 
     def by_number(self, number: str) -> Invoice:
-        row = self._database.query_one("SELECT * FROM invoices WHERE number = ?", (number,))
+        row = self._database.query_one("SELECT * FROM dated_invoices WHERE number = ?", (number,))
         return Invoice.from_row(require_row(row, "invoice", number))
 
     def lines(self, invoice_id: int) -> list[InvoiceLine]:
@@ -58,7 +61,7 @@ class InvoiceRecords(AuditedComponent):
         start = None if period_from is None else period_from.isoformat()
         end = None if period_to is None else period_to.isoformat()
         rows = self._database.query(
-            "SELECT * FROM invoices i WHERE (? IS NULL OR i.lease_id = ?) "
+            "SELECT * FROM dated_invoices i WHERE (? IS NULL OR i.lease_id = ?) "
             "AND (? IS NULL OR i.status = ?) "
             "AND (? IS NULL OR i.period_start >= ?) AND (? IS NULL OR i.period_start <= ?) "
             "AND (? IS NULL OR EXISTS (SELECT 1 FROM leases l JOIN units u "

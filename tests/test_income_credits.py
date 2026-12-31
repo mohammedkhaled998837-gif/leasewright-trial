@@ -60,5 +60,7 @@ def test_the_charge_code_view_still_reports_the_lines_it_can_attribute(
     rows = IncomeService(database, audit).by_charge_code(
         period_start=date(2026, 1, 1), period_end=date(2026, 1, 31)
     )
-    assert [row.charge_code for row in rows] == ["RENT"]
-    assert rows[0].exempt_cents == credited
+    assert [row.charge_code for row in rows] == ["ADJUSTMENT", "RENT"]
+    assert rows[0].exempt_cents == -100_000
+    assert rows[1].exempt_cents == credited
+    assert sum(row.total_cents for row in rows) == 200_000

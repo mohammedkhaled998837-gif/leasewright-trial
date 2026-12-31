@@ -25,12 +25,18 @@ class Invoice:
     total_cents: int
     created_at: str
     updated_at: str
+    replaces: str | None = None
+    issued_on: str | None = None
+    voided_on: str | None = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Invoice:
         return cls(
             id=row["id"],
             number=row["number"],
+            replaces=row["replaces"],
+            issued_on=row["issued_on"],
+            voided_on=row["voided_on"],
             lease_id=row["lease_id"],
             period_start=parse_date(row["period_start"]),
             period_end=parse_date(row["period_end"]),
@@ -60,6 +66,8 @@ class InvoiceLine:
     amount_cents: int
     taxable: bool
     source: str
+    monthly_cents: int | None = None
+    fixed_charge: bool = False
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> InvoiceLine:
@@ -73,6 +81,8 @@ class InvoiceLine:
             amount_cents=row["amount_cents"],
             taxable=bool(row["taxable"]),
             source=row["source"],
+            monthly_cents=row["monthly_cents"],
+            fixed_charge=bool(row["fixed_charge"]),
         )
 
 

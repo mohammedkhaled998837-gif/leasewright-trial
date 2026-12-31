@@ -110,20 +110,19 @@ def test_the_grace_period_and_the_minimum_are_both_honoured(tmp_path: Path) -> N
 
 
 def test_a_credit_takes_back_the_tax_half_up() -> None:
-    """1.01 off an invoice of 2.00 with 1.00 taxable takes 51 cents of base, not 50.
-
-    The share is a division of cents, so it is rounded the way the rest of the money in the
-    repository is rounded. Python's round() on a float breaks the tie to the even cent, which
-    loses a cent of base and a cent of tax on every such credit.
-    """
+    """The gross is 3.00. Each 1.00 share takes 101/3 cents, rounded to 34."""
     split = credit_split(
         amount_cents=-101,
         subtotal_cents=200,
         taxable_base_cents=100,
         invoice_tax_cents=100,
     )
-    assert split.taxable_cents == -51
-    assert split.tax_cents == -51
+    assert split.taxable_cents == -34
+    assert split.tax_cents == -34
+    tie = credit_split(
+        amount_cents=-101, subtotal_cents=200, taxable_base_cents=100, invoice_tax_cents=0
+    )
+    assert tie.taxable_cents == -51
 
 
 @pytest.mark.parametrize("amount", [10_002, 10_001, 10_003, 9_999, 100_005])

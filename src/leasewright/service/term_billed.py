@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 TERM_SQL = (
@@ -18,7 +19,7 @@ TERM_SQL = (
     "count(i.id) AS invoices "
     "FROM leases l JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
-    "LEFT JOIN invoices i ON i.lease_id = l.id AND i.status != 'void' "
+    "LEFT JOIN documents i ON i.lease_id = l.id AND i.status != 'void' "
     "WHERE l.status IN ('active', 'holdover') AND l.start_date <= ? "
     "GROUP BY l.id ORDER BY p.code, l.code"
 )
@@ -68,7 +69,7 @@ class TermBilledService(AuditedComponent):
     """One query over the terms and the periods their bills cover."""
 
     def rows(self, *, as_of: date) -> tuple[list[TermBilledRow], TermBilledTotal]:
-        found = self._database.query(TERM_SQL, (as_of.isoformat(),))
+        found = movements(self._database, TERM_SQL, (as_of.isoformat(),), through=as_of)
         rows = [
             TermBilledRow(
                 lease_code=str(row["lease_code"]),

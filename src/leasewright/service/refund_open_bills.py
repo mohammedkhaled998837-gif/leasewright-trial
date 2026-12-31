@@ -11,12 +11,13 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 REFUND_SQL = (
     "SELECT l.code AS lease_code, p.code AS property_code, pt.legal_name AS tenant, "
     "max(dm.occurred_on) AS refunded_on, sum(dm.amount_cents) AS refunded_cents, "
-    "COALESCE((SELECT sum(ib.outstanding_cents) FROM invoice_balances ib "
+    "COALESCE((SELECT sum(ib.outstanding_cents) FROM balances ib "
     "WHERE ib.lease_id = l.id), 0) AS outstanding_cents "
     "FROM deposit_movements dm JOIN leases l ON l.id = dm.lease_id "
     "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
@@ -55,7 +56,7 @@ class RefundOpenBillsService(AuditedComponent):
     """One query over the refunds and the balances they left behind."""
 
     def rows(self, *, as_of: date) -> tuple[list[RefundOpenRow], RefundOpenTotal]:
-        found = self._database.query(REFUND_SQL, (as_of.isoformat(),))
+        found = movements(self._database, REFUND_SQL, (as_of.isoformat(),), through=as_of)
         rows = [
             RefundOpenRow(
                 lease_code=str(row["lease_code"]),

@@ -11,12 +11,13 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 CROSS_SQL = (
     "SELECT p.id AS payment_id, pl.code AS paid_on_lease, il_lease.code AS billed_lease, "
     "i.number, p.received_on, pa.amount_cents "
-    "FROM payment_applications pa "
+    "FROM matched pa "
     "JOIN payments p ON p.id = pa.payment_id "
     "JOIN leases pl ON pl.id = p.lease_id "
     "JOIN invoices i ON i.id = pa.invoice_id "
@@ -50,7 +51,7 @@ class CashCrossLeaseService(AuditedComponent):
     """One query over the applications, their payments and the bills they settle."""
 
     def rows(self, *, as_of: date) -> tuple[list[CrossLeaseRow], CrossLeaseTotal]:
-        found = self._database.query(CROSS_SQL, (as_of.isoformat(),))
+        found = movements(self._database, CROSS_SQL, (as_of.isoformat(),), through=as_of)
         rows = [
             CrossLeaseRow(
                 payment_id=int(row["payment_id"]),

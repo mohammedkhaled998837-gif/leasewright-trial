@@ -10,12 +10,13 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 UNISSUED_SQL = (
     "SELECT i.number, i.period_start, i.period_end, i.total_cents, l.code AS lease_code, "
     "p.code AS property_code "
-    "FROM invoices i JOIN leases l ON l.id = i.lease_id "
+    "FROM documents i JOIN leases l ON l.id = i.lease_id "
     "JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id "
     "WHERE i.status = 'draft' AND i.period_end <= ? "
     "ORDER BY i.period_start, i.number"
@@ -51,7 +52,7 @@ class UnissuedInvoiceService(AuditedComponent):
     """One query over the drafts and the periods they cover."""
 
     def rows(self, *, as_of: date) -> tuple[list[UnissuedInvoiceRow], UnissuedInvoiceTotal]:
-        found = self._database.query(UNISSUED_SQL, (as_of.isoformat(),))
+        found = movements(self._database, UNISSUED_SQL, (as_of.isoformat(),), through=as_of)
         rows = [
             UnissuedInvoiceRow(
                 number=str(row["number"]),

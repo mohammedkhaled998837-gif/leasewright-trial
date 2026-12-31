@@ -12,12 +12,13 @@ from dataclasses import dataclass
 from datetime import date
 
 from leasewright.money import Cents
+from leasewright.service.movements import movements
 from leasewright.wiring import AuditedComponent
 
 ARREARS_SQL = (
     "SELECT p.code AS property_code, COALESCE(sum(b.outstanding_cents), 0) AS outstanding, "
     "count(DISTINCT i.id) AS invoices "
-    "FROM invoice_balances b JOIN invoices i ON i.id = b.invoice_id "
+    "FROM balances b JOIN invoices i ON i.id = b.invoice_id "
     "JOIN leases l ON l.id = i.lease_id JOIN units u ON u.id = l.unit_id "
     "JOIN properties p ON p.id = u.property_id "
     "WHERE b.status NOT IN ('draft', 'void') AND b.outstanding_cents > 0 "
@@ -75,7 +76,9 @@ class ArrearsIntensityService(AuditedComponent):
         day = as_of.isoformat()
         arrears = {
             row["property_code"]: (int(row["outstanding"]), int(row["invoices"]))
-            for row in self._database.query(ARREARS_SQL, (day, property_code, property_code))
+            for row in movements(
+                self._database, ARREARS_SQL, (day, property_code, property_code), through=as_of
+            )
         }
         let = {
             row["property_code"]: int(row["units"])
