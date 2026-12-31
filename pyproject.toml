@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "leasewright"
-version = "0.15.92"
+version = "0.16.0"
 description = "Lease administration and rent-roll engine for small property managers"
 readme = "README.md"
 requires-python = ">=3.10"

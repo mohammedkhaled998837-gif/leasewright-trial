@@ -4,6 +4,34 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.16.0] - 2026-12-31
+
+### Changed
+
+- A void, a credit note, a bounced payment, a refund and a write-off count on their own day. A month
+  that has ended keeps its figures in the ledger, the register, the statements, the tax summary, the
+  ageing and the owner statement. Migration 24 stores the days.
+- A closed period refuses only what is dated inside it, so last month's bill can be corrected today.
+- `report aging --as-of` reads the balance of that day.
+- A distribution to an owner stands in the month the money left.
+- The tax inside a credit note is its share of the amount including tax.
+- Money dated after today is refused.
+
+### Added
+
+- The period of a voided invoice can be billed again. The new invoice has its own number and names
+  the one it replaces.
+
+### Fixed
+
+- The final month of a lease is billed, and the unused days are credited when a lease ends early.
+- A lease keeps its own tax rate, and a unit stays held to the last day of the lease.
+- `admin restore` stages the whole file and closes every connection before it replaces the database.
+- Time zones work on Windows.
+- The README walkthrough uses a lease that is still running next year.
+
 ## [0.15.92]
 
 - Version 0.15.92 carries the eleven changes below.

@@ -122,7 +122,8 @@ misbehaves. See [docs/RUNBOOK.md](docs/RUNBOOK.md).
 The tool is built to say no in the cases where a spreadsheet says nothing:
 
 * a rent that cannot be represented in whole cents,
-* a billing period that overlaps an invoice that already exists for the lease,
+* a billing period that overlaps a live invoice of the same lease; once that invoice is void the
+  period can be billed again, under a new number,
 * a termination before the lease started, or a refund before the termination,
 * an abatement that starts outside the term,
 * a void of an invoice that already carries payments,

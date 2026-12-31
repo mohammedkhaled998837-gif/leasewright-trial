@@ -578,7 +578,7 @@ wheels = [
 
 [[package]]
 name = "leasewright"
-version = "0.15.92"
+version = "0.16.0"
 source = { editable = "." }
 dependencies = [
     { name = "click" },

@@ -241,14 +241,18 @@ invoice below zero or below what has already been paid. The credit appears on
 `invoice write-off` records a debt that will not be collected. It is not a credit note:
 the bill keeps what it billed and the income report still shows the rent as earned, while
 the amount leaves what is owed. It takes a positive amount, needs a reason, refuses an
-invoice that is void or still a draft, refuses more than is outstanding, and is refused in
-a closed period. `leasewright report bad-debt --from YYYY-MM-DD --to YYYY-MM-DD [--by-property] [--by-tenant] [--by-reason] [--by-month] [--csv PATH]`
+invoice that is void or still a draft and refuses more than is outstanding. It is dated the
+day it is typed, so it can write off a bill of a closed period but never lands inside one. `leasewright report bad-debt --from YYYY-MM-DD --to YYYY-MM-DD [--by-property] [--by-tenant] [--by-reason] [--by-month] [--csv PATH]`
 lists what was written off and what was recovered in a window, each as its own dated movement
 with its invoice, lease, tenant and reason, then the total written off, the total recovered
 and the net loss; `--csv` writes the same movements to a spreadsheet.
 `invoice write-off-reverse` puts the debt back when the money turns up: the write-off row
 is marked reversed with its reason rather than deleted, so the loss and its recovery both
 stay in the history, and it is refused when the invoice carries no live write-off.
+
+A void, a credit note, a bounced payment, a refund and a write-off each count on their own
+day. The month of the original bill keeps its figures and the correction stands in the month
+it was made. Money dated after today is refused.
 
 `invoice late-fees` assesses the policy against every overdue
 invoice; it reports by default and only writes the fees with `--apply`. `invoice generate-all` reports a partial result with
@@ -599,8 +603,8 @@ so none of them is hidden inside an invoice total.
 `report tax-summary` files the tax the invoices actually charged, per month and per
 property, with the rate each month came out at. It reads the invoice totals rather
 than recomputing from the current rate, so a rate that changed in July does not
-rewrite January; the taxable base comes from the invoice lines, and void invoices
-never count.
+rewrite January. The taxable base comes from the invoice lines. A void or a credit note
+is taken off in the month it was made, so a month already filed keeps its tax.
 
 Reports are read-only and need no actor. `report aging-export` writes the aged
 receivables as a spreadsheet: one row per open invoice with its due date, days
